@@ -45,6 +45,10 @@ pub struct Config {
     /// Último ganho manual, guardado também com o automático ligado.
     pub manual_gain_db: f32,
     pub master_volume: u8,
+    /// Todos os sons da soundboard, por cima do volume de cada pessoa.
+    pub soundboard_volume: u8,
+    /// Os sons que eu toco, só no meu fone: os outros ouvem no volume deles.
+    pub own_soundboard_volume: u8,
     /// Nome da pessoa -> slider. Quem não está aqui fica em [`VOLUME_PADRAO`].
     pub volumes: HashMap<String, u8>,
     /// Volume de antes do botão de mudo, pra desmutar voltar nele.
@@ -85,6 +89,8 @@ impl Default for Config {
             mic_gain: MicGain::default(),
             manual_gain_db: GAIN_DEFAULT_DB,
             master_volume: VOLUME_PADRAO,
+            soundboard_volume: VOLUME_PADRAO,
+            own_soundboard_volume: VOLUME_PADRAO,
             volumes: HashMap::new(),
             muted_from: HashMap::new(),
             share_quality: Quality::default(),
@@ -120,6 +126,8 @@ impl Config {
         }
         c.sidebar_width = c.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         c.master_volume = c.master_volume.min(100);
+        c.soundboard_volume = c.soundboard_volume.min(100);
+        c.own_soundboard_volume = c.own_soundboard_volume.min(100);
         c.manual_db = clamp_db(c.manual_db);
         if let Sensitivity::Manual(db) = c.sensitivity {
             c.manual_db = clamp_db(db);
@@ -152,8 +160,8 @@ impl Config {
         volumes.sort();
         let text = format!(
             "servidor {}, entrada {}, saída {}, ruído {:?}, sensibilidade {:?}, ganho {:?}, \
-             volume geral {}, volumes {volumes:?}, mic mudo {}, surdo {}, transmissão {:?} \
-             com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}",
+             volume geral {}, soundboard {}, minha soundboard {}, volumes {volumes:?}, \
+             mic mudo {}, surdo {}, transmissão {:?} com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}",
             self.server.as_deref().unwrap_or("nenhum"),
             self.input.as_deref().unwrap_or("padrão"),
             self.output.as_deref().unwrap_or("padrão"),
@@ -161,6 +169,8 @@ impl Config {
             self.sensitivity,
             self.mic_gain,
             self.master_volume,
+            self.soundboard_volume,
+            self.own_soundboard_volume,
             self.mic_muted,
             self.deafened,
             self.share_quality,

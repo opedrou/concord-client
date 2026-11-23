@@ -249,6 +249,8 @@ struct Main {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
     Master,
+    Soundboard,
+    OwnSoundboard,
     Threshold,
     Gain,
 }
@@ -311,6 +313,8 @@ pub enum Msg {
     /// Botão de mudo de uma pessoa: zera ou volta no volume de antes.
     MutePerson(String),
     Master(u8),
+    SoundboardVolume(u8),
+    OwnSoundboardVolume(u8),
     /// Solta um slider: grava na config.
     VolumeDone,
     /// Botão de tela da barra.
@@ -1041,6 +1045,14 @@ impl App {
                 }
                 Task::none()
             }
+            Msg::SoundboardVolume(slider) => {
+                self.config.soundboard_volume = slider;
+                Task::none()
+            }
+            Msg::OwnSoundboardVolume(slider) => {
+                self.config.own_soundboard_volume = slider;
+                Task::none()
+            }
             Msg::VolumeDone => {
                 self.persist();
                 Task::none()
@@ -1222,6 +1234,8 @@ impl App {
             Msg::Restore(control) => {
                 let task = self.handle(match control {
                     Control::Master => Msg::Master(VOLUME_PADRAO),
+                    Control::Soundboard => Msg::SoundboardVolume(VOLUME_PADRAO),
+                    Control::OwnSoundboard => Msg::OwnSoundboardVolume(VOLUME_PADRAO),
                     Control::Threshold => Msg::Threshold(MANUAL_DEFAULT_DB),
                     Control::Gain => Msg::Gain(GAIN_DEFAULT_DB),
                 });
@@ -4320,16 +4334,30 @@ mod tests {
         use crate::audio::{MicGain, Sensitivity};
         let mut a = voice_tab();
         let _ = a.update(Msg::Master(30));
+        let _ = a.update(Msg::SoundboardVolume(20));
+        let _ = a.update(Msg::OwnSoundboardVolume(10));
+        assert_eq!(
+            (a.config.soundboard_volume, a.config.own_soundboard_volume),
+            (20, 10)
+        );
         let _ = a.update(Msg::AutoSensitivity(false));
         let _ = a.update(Msg::Threshold(-60.0));
         let _ = a.update(Msg::AutoGain(false));
         let _ = a.update(Msg::Gain(9.0));
         let antes = saves();
-        for c in [Control::Master, Control::Threshold, Control::Gain] {
+        for c in [
+            Control::Master,
+            Control::Soundboard,
+            Control::OwnSoundboard,
+            Control::Threshold,
+            Control::Gain,
+        ] {
             let _ = a.update(Msg::Restore(c));
         }
-        assert_eq!(saves(), antes + 3);
+        assert_eq!(saves(), antes + 5);
         assert_eq!(a.config.master_volume, VOLUME_PADRAO);
+        assert_eq!(a.config.soundboard_volume, VOLUME_PADRAO);
+        assert_eq!(a.config.own_soundboard_volume, VOLUME_PADRAO);
         assert_eq!(a.config.sensitivity, Sensitivity::Manual(MANUAL_DEFAULT_DB));
         assert_eq!(a.config.mic_gain, MicGain::Manual(GAIN_DEFAULT_DB));
     }
@@ -4909,12 +4937,16 @@ mod tests {
         main_of(&mut a).probe = Probe::Off;
         print_scrolled(&a, "voz-fim-padrao", Size::new(1200.0, 760.0), 30.0);
         a.config.master_volume = 40;
+        a.config.soundboard_volume = 50;
+        a.config.own_soundboard_volume = 0;
         a.config.set_threshold(-55.0);
         a.config.set_auto_gain(false);
         a.config.set_gain(6.0);
         main_of(&mut a).monitor = true;
         print_scrolled(&a, "voz-fim-mexido", Size::new(1200.0, 760.0), 30.0);
         a.config.master_volume = VOLUME_PADRAO;
+        a.config.soundboard_volume = VOLUME_PADRAO;
+        a.config.own_soundboard_volume = VOLUME_PADRAO;
         a.config.set_threshold(MANUAL_DEFAULT_DB);
         a.config.set_auto_gain(true);
         main_of(&mut a).monitor = false;

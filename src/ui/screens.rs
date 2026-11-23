@@ -526,7 +526,32 @@ fn device_field<'a>(
     )
 }
 
-/// Volume geral em %, pela curva do motor. Trunca: a posição padrão dá 100,8% e mostra 100%.
+/// Slider de volume com o valor em % e o "Padrão" embaixo.
+fn volume_field<'a>(
+    label: &'a str,
+    help: Option<&'a str>,
+    value: u8,
+    msg: fn(u8) -> Msg,
+    control: Control,
+) -> Element<'a, Msg> {
+    labeled(
+        label,
+        column![
+            slider(0..=100u8, value, msg)
+                .on_release(Msg::VolumeDone)
+                .width(Length::Fill),
+            value_line(
+                help,
+                format!("{}%", percent(value)),
+                value == VOLUME_PADRAO,
+                control,
+            ),
+        ]
+        .spacing(2),
+    )
+}
+
+/// Volume em %, pela curva do motor. Trunca: a posição padrão dá 100,8% e mostra 100%.
 fn percent(slider: u8) -> u32 {
     (audio::gain(slider) * 100.0 + 0.001) as u32
 }
@@ -577,18 +602,6 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     .text_size(14.4)
     .style(theme::pick)
     .menu_style(theme::pick_menu);
-    let master = column![
-        slider(0..=100u8, config.master_volume, Msg::Master)
-            .on_release(Msg::VolumeDone)
-            .width(Length::Fill),
-        value_line(
-            None,
-            format!("{}%", percent(config.master_volume)),
-            config.master_volume == VOLUME_PADRAO,
-            Control::Master,
-        ),
-    ]
-    .spacing(2);
     // Só sem call: o motor de teste é quem leva o mic pra saída.
     let monitor = (m.call.is_none() && !matches!(m.probe, Probe::Failed)).then(|| {
         column![
@@ -624,7 +637,27 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
         mic_gain(config),
     ]
     .push(monitor)
-    .push(labeled("Volume geral", master))
+    .push(volume_field(
+        "Volume geral",
+        None,
+        config.master_volume,
+        Msg::Master,
+        Control::Master,
+    ))
+    .push(volume_field(
+        "Soundboard",
+        Some("Todos os sons, os seus e os dos outros."),
+        config.soundboard_volume,
+        Msg::SoundboardVolume,
+        Control::Soundboard,
+    ))
+    .push(volume_field(
+        "Minha soundboard",
+        Some("Só no seu fone: pros outros não muda."),
+        config.own_soundboard_volume,
+        Msg::OwnSoundboardVolume,
+        Control::OwnSoundboard,
+    ))
     .spacing(14)
     .into()
 }

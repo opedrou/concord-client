@@ -111,16 +111,20 @@ pub(super) fn key(sound: &Sound) -> String {
     format!("{}#{}-{:?}", sound.url, sound.trim_start, sound.trim_end)
 }
 
-/// Ganho final, como o site: o volume da soundboard de quem tocou vezes o geral, até 2. O
-/// próprio clique só usa o geral. Surdo dá zero, e aí o som nem é baixado.
+/// Ganho final: o volume da soundboard de quem tocou, vezes o da soundboard, vezes o geral, até
+/// 2. No próprio clique, o de quem tocou é o "Minha soundboard". Surdo dá zero, e aí o som nem
+/// é baixado.
+/// ponytail: o ganho é o da hora do toque, como no site; mexer no slider não muda o som que já
+/// está tocando. Um ganho vivo no `Mixer` se isso incomodar.
 pub fn gain(config: &Config, by: Option<&str>) -> f32 {
     if config.deafened {
         return 0.0;
     }
-    let person = by.map_or(1.0, |b| {
-        audio::gain(config.volume_of(&Config::soundboard_key(b)))
+    let person = by.map_or(config.own_soundboard_volume, |b| {
+        config.volume_of(&Config::soundboard_key(b))
     });
-    (person * audio::gain(config.master_volume)).min(2.0)
+    let all = [person, config.soundboard_volume, config.master_volume];
+    all.map(audio::gain).iter().product::<f32>().min(2.0)
 }
 
 pub fn action(msg: &Msg) -> Option<String> {
@@ -571,17 +575,38 @@ pub fn library_panel(m: &Main) -> Element<'_, App> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::VOLUME_PADRAO;
 
     #[test]
-    fn ganho_e_o_volume_da_pessoa_vezes_o_geral_e_surdo_zera() {
-        let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    fn ganho_e_o_volume_da_pessoa_vezes_os_gerais_e_surdo_zera() {
+        // A posição padrão dá 1,008 na curva, e são até três multiplicadas.
+        let close = |a: f32, b: f32| (a - b).abs() < 0.03;
         let mut c = Config {
             master_volume: 50,
             ..Config::default()
         };
-        assert!(close(gain(&c, None), 0.5), "o próprio clique: só o geral");
+        assert!(close(gain(&c, None), 0.5), "tudo no padrão: só o geral");
         c.volumes.insert(Config::soundboard_key("ana"), 100);
         assert!(close(gain(&c, Some("ana")), 2.0 * 0.5));
+
+        c.own_soundboard_volume = 0;
+        assert_eq!(gain(&c, None), 0.0, "o meu cala só o próprio clique");
+        assert!(close(gain(&c, Some("ana")), 2.0 * 0.5));
+        c.own_soundboard_volume = 50;
+        assert!(close(gain(&c, None), 0.5 * 0.5));
+        c.soundboard_volume = 50;
+        assert!(
+            close(gain(&c, None), 0.5 * 0.5 * 0.5),
+            "o geral vale no meu"
+        );
+        assert!(
+            close(gain(&c, Some("ana")), 2.0 * 0.5 * 0.5),
+            "e no dos outros"
+        );
+        c.soundboard_volume = 0;
+        assert_eq!((gain(&c, None), gain(&c, Some("ana"))), (0.0, 0.0));
+        c.soundboard_volume = VOLUME_PADRAO;
+
         c.master_volume = 100;
         assert!(close(gain(&c, Some("ana")), 2.0), "teto em 2");
         c.volumes.insert(Config::soundboard_key("bia"), 0);
