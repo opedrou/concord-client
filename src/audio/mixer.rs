@@ -1,12 +1,13 @@
 //! Mistura as faixas remotas. Fila por faixa e volume por pessoa: mic e tela da mesma
 //! pessoa não dividem fila.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
     sync::{Arc, Mutex},
 };
 
 use super::{FRAME, RATE, gain};
+use crate::config::{SCREEN, SOUNDBOARD};
 
 const MAX_QUEUED: usize = RATE as usize / 5;
 const MAX_GAIN: f32 = 2.0;
@@ -64,6 +65,9 @@ pub struct Mixer {
     volumes: HashMap<String, u8>,
     pub master: u8,
     pub deafened: bool,
+    /// Modo foco: só estas pessoas têm a voz tocada; `None` é o foco desligado. É uma máscara
+    /// sobre o ganho, não mexe nos volumes: desligar devolve os de antes.
+    pub focus: Option<HashSet<String>>,
     /// Sons de interface tocando: PCM `i16` LE e a posição em amostras. Ficam fora do
     /// volume geral e dos de pessoa.
     effects: Vec<(&'static [u8], usize)>,
@@ -92,6 +96,7 @@ impl Mixer {
             volumes,
             master,
             deafened: false,
+            focus: None,
             effects: Vec::new(),
             cue: None,
             sounds: Vec::new(),
@@ -182,6 +187,11 @@ impl Mixer {
     }
 
     fn track_gain(&self, name: &str) -> f32 {
+        // O foco cala só a voz: a faixa da transmissão (e a soundboard) segue tocando.
+        let voice = !name.ends_with(SCREEN) && !name.ends_with(SOUNDBOARD);
+        if voice && self.focus.as_ref().is_some_and(|f| !f.contains(name)) {
+            return 0.0;
+        }
         let person = self.volumes.get(name).copied().unwrap_or(DEFAULT_SLIDER);
         (gain(person) * gain(self.master)).min(MAX_GAIN)
     }
@@ -282,6 +292,38 @@ mod tests {
         let q = voice(&mut m, "a", "ana");
         q.push(&[16384; FRAME]);
         assert!(close(mix(&mut m)[0], 0.5 * 2.0 * 0.5));
+    }
+
+    #[test]
+    fn foco_cala_so_a_voz_de_quem_nao_foi_marcado_e_desligar_devolve() {
+        let mut m = mixer(71);
+        let padrao = gain(71) * gain(71);
+        m.set_person("bia".into(), 50);
+        let (ana, bia) = (voice(&mut m, "a", "ana"), voice(&mut m, "b", "bia"));
+        let tela = voice(&mut m, "t", "bia · tela");
+        m.focus = Some(HashSet::from(["ana".to_owned()]));
+        for q in [&ana, &bia, &tela] {
+            q.push(&[8192; FRAME]);
+        }
+        // Ana soa, a voz da Bia não, e a transmissão da Bia segue.
+        assert!(close(mix(&mut m)[0], 0.25 * padrao * 2.0));
+        m.focus = Some(HashSet::new());
+        for q in [&ana, &bia, &tela] {
+            q.push(&[8192; FRAME]);
+        }
+        assert!(
+            close(mix(&mut m)[0], 0.25 * padrao),
+            "ninguém marcado: só a tela"
+        );
+        m.focus = None;
+        for q in [&ana, &bia] {
+            q.push(&[8192; FRAME]);
+        }
+        let com_volume_de_antes = 0.25 * gain(50) * gain(71) + 0.25 * padrao;
+        assert!(
+            close(mix(&mut m)[0], com_volume_de_antes),
+            "volumes intactos"
+        );
     }
 
     #[test]

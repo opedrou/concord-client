@@ -21,6 +21,7 @@ const ALERT: &[u8] = include_bytes!("../../assets/icons/alert-triangle.svg").as_
 const VIDEO: &[u8] = include_bytes!("../../assets/icons/video.svg").as_slice();
 const MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/maximize.svg").as_slice();
 const MUSIC: &[u8] = include_bytes!("../../assets/icons/music.svg").as_slice();
+const THEATER: &[u8] = include_bytes!("../../assets/icons/theater.svg").as_slice();
 
 /// Largura fixa e altura aproximada do painel de volume, pra centrar no tile.
 const PANEL: Size = Size::new(320.0, 104.0);
@@ -50,6 +51,8 @@ const BAR_FULL: f32 = 420.0;
 /// Espectadores desenhados no tile da transmissão: o resto vira "+N". Como no site.
 const MAX_VIEWERS: usize = 3;
 const VIEWER_FACE: f32 = 18.0;
+/// Cartaz de "a transmissão terminou".
+const ENDED: Size = Size::new(352.0, 150.0);
 /// Coluna das pessoas ao lado da transmissão grande.
 const SIDE: Size = Size::new(240.0, 135.0);
 
@@ -73,7 +76,11 @@ pub fn view<'a>(m: &'a Main, call: &'a ActiveCall, config: &'a Config) -> Elemen
         layers.push(recording());
     }
     overlays(m, call, config, &mut layers);
-    stack(layers).into()
+    let stage = stack(layers);
+    match foco_strip(call) {
+        Some(strip) => column![strip, stage].into(),
+        None => stage.into(),
+    }
 }
 
 /// Painéis soltos sobre o palco e a barra. Com algum aberto, um fundo pega o clique de fora,
@@ -104,6 +111,7 @@ fn overlays<'a>(
         );
     }
     layers.extend(share_overlay(call, config));
+    layers.extend(ended_card(call));
     let above_bar = |card| {
         container(opaque(card))
             .center_x(Length::Fill)
@@ -200,7 +208,7 @@ fn panel_size(name: &str) -> Size {
     if name.ends_with(SCREEN_KEY) {
         Size::new(PANEL.width, PANEL.height + 46.0)
     } else {
-        Size::new(PANEL.width, PANEL.height + 38.0)
+        Size::new(PANEL.width, PANEL.height + 38.0 + 32.0)
     }
 }
 
@@ -450,9 +458,14 @@ fn screen_tile<'a>(
             .style(theme::ghost)
             .on_press(Msg::Fullscreen);
         // O Parar vai na mesma pílula: solto, sem fundo, sumia em cima do vídeo.
+        let theater = button(container(icon(THEATER, 16.0, FG)).center(28))
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(Msg::ToggleTheater);
         let tools = container(
             row![
-                tipped(full.into(), "Tela cheia"),
+                tipped(theater.into(), "Modo teatro (T)"),
+                tipped(full.into(), "Tela cheia (F)"),
                 mute_button(&key, silenced),
                 stop
             ]
@@ -562,8 +575,140 @@ pub fn full<'a>(m: &'a Main, call: &'a ActiveCall, config: &'a Config) -> Elemen
             .into()
     });
     let mut layers = vec![container(base).style(theme::fill(theme::STAGE)).into()];
+    layers.extend(stage_tools(call, config));
+    layers.extend(foco_strip(call));
     overlays(m, call, config, &mut layers);
     stack(layers).into()
+}
+
+/// Canto da tela cheia e do teatro: silenciar a live, tela cheia do sistema (só no teatro) e
+/// sair. Sempre à mostra, como o resto do que não some sozinho.
+fn stage_tools<'a>(call: &'a ActiveCall, config: &'a Config) -> Option<Element<'a, Msg>> {
+    let live = call
+        .live
+        .iter()
+        .flatten()
+        .find(|l| Some(&l.identity) == call.watching.as_ref())?;
+    let key = Config::screen_key(voice::name_of(live));
+    let tool = |glyph, msg, tip| {
+        let b = button(container(icon(glyph, 16.0, FG)).center(28))
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(msg);
+        tipped(b.into(), tip)
+    };
+    let theater = call.view == voice::View::Theater;
+    let tools = row![mute_button(&key, config.volume_of(&key) == 0)]
+        .push(theater.then(|| tool(MAXIMIZE, Msg::Fullscreen, "Tela cheia (F)")))
+        .push(tool(
+            CLOSE,
+            Msg::Escape,
+            if theater {
+                "Sair do modo teatro (Esc)"
+            } else {
+                "Sair da tela cheia (Esc)"
+            },
+        ))
+        .spacing(2)
+        .align_y(Alignment::Center);
+    Some(
+        container(container(tools).padding([2, 4]).style(theme::pill))
+            .align_right(Length::Fill)
+            .align_top(Length::Fill)
+            .padding(10)
+            .into(),
+    )
+}
+
+/// Faixa vermelha do modo foco: não tem como esconder, pra ninguém achar que o áudio quebrou.
+fn foco_strip(call: &ActiveCall) -> Option<Element<'_, Msg>> {
+    if !call.foco.on {
+        return None;
+    }
+    let heard: Vec<&str> = call
+        .live
+        .iter()
+        .flatten()
+        .filter(|l| !l.is_local && call.foco.allowed.contains(voice::name_of(l)))
+        .map(voice::name_of)
+        .collect();
+    let who = match heard.as_slice() {
+        [] => "ninguém".to_owned(),
+        [one] => (*one).to_owned(),
+        [init @ .., last] => format!("{} e {last}", init.join(", ")),
+    };
+    let off = button(text("Desligar").size(12.5).font(theme::SEMIBOLD))
+        .padding([3, 10])
+        .style(theme::outline)
+        .on_press(Msg::ToggleFoco);
+    let strip = row![
+        text("MODO FOCO").size(13).font(theme::BOLD).color(FG),
+        container(
+            text(format!("você está ouvindo só {who}"))
+                .size(13)
+                .color(FG)
+                .wrapping(Wrapping::None)
+        )
+        .width(Length::Fill)
+        .clip(true),
+        tipped(off.into(), "Ctrl+Shift+F"),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    Some(
+        container(strip)
+            .width(Length::Fill)
+            .padding([6, 14])
+            .style(theme::fill(Color::from_rgb8(0xb3, 0x26, 0x26)))
+            .into(),
+    )
+}
+
+/// "A transmissão terminou": o último quadro escurecido no fundo, o nome e o Fechar. Fica até
+/// fechar ou até a pessoa voltar a transmitir (aí a transmissão reabre sozinha), como no site.
+fn ended_card(call: &ActiveCall) -> Option<Element<'_, Msg>> {
+    let ended = call.ended.as_ref()?;
+    let close = button(text("Fechar").size(13).font(theme::SEMIBOLD))
+        .padding([5, 16])
+        .style(theme::outline)
+        .on_press(Msg::CloseEnded);
+    let body = column![
+        text("A transmissão terminou")
+            .size(16)
+            .font(theme::BOLD)
+            .color(FG),
+        text(ended.name.as_str()).size(13).color(FG2),
+        close
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
+    let mut card = stack![];
+    if let Some(frame) = &ended.frame {
+        card = card.push(
+            image(frame.handle().clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover),
+        );
+    }
+    card = card
+        .push(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::fill(Color::from_rgba8(0, 0, 0, 0.62))),
+        )
+        .push(center(body));
+    Some(
+        center(opaque(
+            container(card)
+                .width(ENDED.width)
+                .height(ENDED.height)
+                .clip(true)
+                .style(floating(BORDER)),
+        ))
+        .into(),
+    )
 }
 
 fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'a, Msg> {
@@ -1189,12 +1334,31 @@ fn volume_card<'a>(call: &'a ActiveCall, config: &'a Config, name: &'a str) -> E
         .spacing(8)
     });
 
+    // Da pessoa: quem segue audível no modo foco. Marcar vale também com o foco desligado.
+    let foco = (!screen).then(|| {
+        checkbox(call.foco.allowed.contains(name))
+            .label(if call.foco.on {
+                "Continuar ouvindo no foco"
+            } else {
+                "Ouvir no modo foco (Ctrl+Shift+F liga)"
+            })
+            .on_toggle(|_| Msg::FocoOuve(name.to_owned()))
+            .size(18)
+            .text_size(13)
+    });
+
     let ring = if call.speaking(name) { ACCENT } else { BORDER };
-    container(column![head, line].push(sounds).push(actions).spacing(10))
-        .width(PANEL.width)
-        .padding(12)
-        .style(floating(ring))
-        .into()
+    container(
+        column![head, line]
+            .push(sounds)
+            .push(foco)
+            .push(actions)
+            .spacing(10),
+    )
+    .width(PANEL.width)
+    .padding(12)
+    .style(floating(ring))
+    .into()
 }
 
 #[cfg(test)]

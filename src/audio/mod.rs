@@ -339,6 +339,11 @@ impl Engine {
         self.send(Command::Person(name.to_string(), slider));
     }
 
+    /// Modo foco: só a voz de `allowed` toca; `None` desliga. Os volumes não mudam.
+    pub fn set_focus(&self, allowed: Option<Vec<String>>) {
+        self.send(Command::Focus(allowed));
+    }
+
     /// Vale na hora, sem recriar o APM: a adaptação do eco continua.
     pub fn set_sensitivity(&self, sensitivity: Sensitivity) {
         self.send(Command::Sensitivity(sensitivity));

@@ -1,5 +1,5 @@
 //! Estado da call ativa: conexão, quem está na sala e quem fala. Sem widgets.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -139,6 +139,27 @@ pub struct ActiveCall {
     pub people: Option<super::people::Panel>,
     /// Painel, sons baixados e aviso da soundboard.
     pub board: Board,
+    /// Modo foco: nasce desligado e vale só nesta call.
+    pub foco: Foco,
+    /// A tela cheia veio do teatro: sair dela volta pra ele, não pro Foco.
+    from_theater: bool,
+    /// A transmissão que eu assistia parou: o cartaz com o último quadro.
+    pub ended: Option<Ended>,
+}
+
+/// Modo foco: cala a voz de todos menos de `allowed`, só pra mim. Não mexe nos volumes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Foco {
+    pub on: bool,
+    /// Nomes (não identity: o sufixo muda a cada conexão) que seguem audíveis.
+    pub allowed: BTreeSet<String>,
+}
+
+/// Cartaz de "a transmissão terminou": quem era e o último quadro, se chegou a ter um.
+pub struct Ended {
+    pub identity: String,
+    pub name: String,
+    pub frame: Option<image::Allocation>,
 }
 
 /// Como a transmissão assistida aparece, como no site.
@@ -149,6 +170,9 @@ pub enum View {
     Tile,
     /// Grande, com as pessoas numa coluna do lado.
     Focus,
+    /// Só a transmissão, ocupando a janela (sem sidebar, membros e barra), sem sair do modo
+    /// janela. O F daqui liga a tela cheia do sistema.
+    Theater,
     /// A janela inteira, em tela cheia.
     Full,
 }
@@ -197,11 +221,74 @@ impl ActiveCall {
             volume_at: Point::ORIGIN,
             people: None,
             board: Board::default(),
+            foco: Foco::default(),
+            from_theater: false,
+            ended: None,
         }
     }
 
+    /// A janela do sistema em tela cheia.
     pub fn fullscreen(&self) -> bool {
         self.watching.is_some() && self.view == View::Full
+    }
+
+    /// Só a transmissão na janela: teatro ou tela cheia.
+    pub fn stage_only(&self) -> bool {
+        self.watching.is_some() && matches!(self.view, View::Theater | View::Full)
+    }
+
+    /// Liga a tela cheia. Vinda do teatro, o Esc volta pra ele.
+    pub fn enter_full(&mut self) {
+        self.from_theater = self.view == View::Theater;
+        self.view = View::Full;
+        self.volume_panel = None;
+    }
+
+    /// Entra no teatro, ou sai dele pro Foco.
+    pub fn toggle_theater(&mut self) {
+        self.from_theater = false;
+        self.view = if self.view == View::Theater {
+            View::Focus
+        } else {
+            View::Theater
+        };
+        self.volume_panel = None;
+    }
+
+    /// Esc: um nível pra trás. Da tela cheia pro teatro (se veio dele) ou pro Foco; do
+    /// teatro pro Foco.
+    pub fn leave_stage(&mut self) {
+        self.view = match self.view {
+            View::Full if self.from_theater => View::Theater,
+            View::Full | View::Theater => View::Focus,
+            v => v,
+        };
+        self.from_theater = false;
+    }
+
+    /// Liga ou desliga o modo foco.
+    pub fn toggle_foco(&mut self) {
+        self.foco.on = !self.foco.on;
+        self.push_foco();
+    }
+
+    /// Marca ou desmarca quem segue audível no foco.
+    pub fn toggle_foco_person(&mut self, name: &str) {
+        if !self.foco.allowed.remove(name) {
+            self.foco.allowed.insert(name.to_owned());
+        }
+        self.push_foco();
+    }
+
+    /// Manda o foco pro motor (o que eu ouço) e pra sala (`concord.focus`, o que os outros veem).
+    fn push_foco(&self) {
+        let allowed: Vec<String> = self.foco.allowed.iter().cloned().collect();
+        if let Some(engine) = &self.engine {
+            engine.set_focus(self.foco.on.then(|| allowed.clone()));
+        }
+        if let Some(call) = &self.call {
+            call.set_focus(self.foco.on, &allowed);
+        }
     }
 
     /// Clique na transmissão assistida; dois em [`DOUBLE_CLICK`] ligam a tela cheia. No tile o
@@ -225,7 +312,7 @@ impl ActiveCall {
                 None
             }
             View::Focus => Some(self.click_seq),
-            View::Full => None,
+            View::Full | View::Theater => None,
         }
     }
 
@@ -266,6 +353,7 @@ impl ActiveCall {
         self.call = Some(call);
         self.meter = Some(engine.meter());
         self.engine = Some(engine);
+        self.push_foco();
     }
 
     pub fn leave(&self) {
@@ -496,14 +584,40 @@ impl ActiveCall {
         // Câmera desligada ou muda: o tile volta pra foto.
         self.cameras
             .retain(|id, _| live.iter().any(|l| &l.identity == id && l.camera));
+        // Quem eu assistia voltou a transmitir: reabre sozinho, como no site.
+        let back = self.ended.as_ref().is_some_and(|e| {
+            live.iter()
+                .any(|l| l.identity == e.identity && l.screen_share && !l.is_local)
+        });
+        let ended = self.watching.as_ref().filter(|_| !still).map(|w| {
+            let named = |list: &[Live]| {
+                list.iter()
+                    .find(|l| &l.identity == w)
+                    .map(|l| name_of(l).to_owned())
+            };
+            Ended {
+                identity: w.clone(),
+                name: named(&live)
+                    .or_else(|| named(self.live.as_deref().unwrap_or_default()))
+                    .unwrap_or_default(),
+                frame: self.screen.clone(),
+            }
+        });
         self.live = Some(live);
-        if self.watching.is_some() && !still {
+        if let Some(ended) = ended {
             self.watch(None);
+            self.ended = Some(ended);
+        } else if back && let Some(e) = self.ended.take() {
+            self.watch(Some(e.identity));
         }
     }
 
     /// Assiste a transmissão de `identity`, ou volta pro palco com `None`.
     pub fn watch(&mut self, identity: Option<String>) {
+        if identity.is_some() && self.ended.as_ref().map(|e| &e.identity) == identity.as_ref() {
+            self.ended = None;
+        }
+        self.from_theater = false;
         self.screen = None;
         self.screen_pending = false;
         self.view = View::Tile;

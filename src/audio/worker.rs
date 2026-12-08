@@ -31,6 +31,8 @@ pub enum Command {
     Deafen(bool),
     Master(u8),
     Person(String, u8),
+    /// Modo foco: as pessoas que seguem audíveis, ou `None` com o foco desligado.
+    Focus(Option<Vec<String>>),
     Noise(NoiseLevel),
     Sensitivity(Sensitivity),
     Gain(MicGain),
@@ -294,6 +296,7 @@ pub fn run(
                 }
                 Command::Master(slider) => mixer.master = slider,
                 Command::Person(name, slider) => mixer.set_person(name, slider),
+                Command::Focus(names) => mixer.focus = names.map(|n| n.into_iter().collect()),
                 Command::Noise(level) => chain.set_noise(level),
                 Command::Sensitivity(sensitivity) => chain.gate.set_sensitivity(sensitivity),
                 Command::Gain(gain) => chain.set_gain(gain),

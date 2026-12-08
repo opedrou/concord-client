@@ -440,6 +440,14 @@ pub enum Msg {
     Soundboard(board::Msg),
     /// Aba Soundboard das configurações: subir e apagar.
     SoundLibrary(board::Lib),
+    /// Ctrl+Shift+F ou o botão: liga e desliga o modo foco.
+    ToggleFoco,
+    /// Marca ou desmarca quem segue audível no modo foco.
+    FocoOuve(String),
+    /// Tecla T ou o botão: entra no modo teatro e sai dele.
+    ToggleTheater,
+    /// Fechar do cartaz de "a transmissão terminou".
+    CloseEnded,
 }
 
 /// O que a pessoa fez, pro log: cliques e escolhas, nunca texto digitado nem título de
@@ -474,6 +482,10 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::Watch(None) => "parou de assistir".into(),
         Msg::Fullscreen => "pôs a transmissão em tela cheia".into(),
         Msg::ToggleFullscreen => "apertou F".into(),
+        Msg::ToggleFoco => "ligou/desligou o modo foco".into(),
+        Msg::FocoOuve(name) => format!("marcou/desmarcou {name} no modo foco"),
+        Msg::ToggleTheater => "alternou o modo teatro".into(),
+        Msg::CloseEnded => "fechou o aviso de transmissão encerrada".into(),
         Msg::FocusScreen => "clicou na transmissão".into(),
         Msg::ScreenUnfocus(_) => "voltou a transmissão pro tile".into(),
         Msg::Focus(b) => on(*b, "janela ganhou o foco", "janela perdeu o foco"),
@@ -731,7 +743,7 @@ impl App {
             // O tempo de call só aparece na sidebar: sem janela, minimizada ou em tela cheia,
             // não acorda a interface.
             let sidebar =
-                shown && self.window.is_some() && m.call.as_ref().is_some_and(|c| !c.fullscreen());
+                shown && self.window.is_some() && m.call.as_ref().is_some_and(|c| !c.stage_only());
             if sidebar {
                 subs.push(time::every(Duration::from_secs(1)).map(|_| Msg::CallClock));
             }
@@ -770,7 +782,7 @@ impl App {
             Screen::Login(f) => screens::login(f),
             Screen::Offline(o) => screens::offline(o),
             Screen::Main(m) => {
-                if let Some(call) = m.call.as_ref().filter(|c| c.fullscreen()) {
+                if let Some(call) = m.call.as_ref().filter(|c| c.stage_only()) {
                     return stage::full(m, call, &self.config);
                 }
                 let content = match (&m.chat, &m.call) {
@@ -1359,9 +1371,9 @@ impl App {
                 match &mut self.screen {
                     Screen::Main(_) if self.news => self.close_news(),
                     Screen::Main(m) if m.settings.is_some() => self.close_settings(),
-                    Screen::Main(m) if m.call.as_ref().is_some_and(ActiveCall::fullscreen) => {
+                    Screen::Main(m) if m.call.as_ref().is_some_and(ActiveCall::stage_only) => {
                         if let Some(c) = &mut m.call {
-                            c.view = voice::View::Focus;
+                            c.leave_stage();
                         }
                     }
                     Screen::Main(m) if m.member_menu.is_some() => m.member_menu = None,
@@ -1441,8 +1453,36 @@ impl App {
             }
             Msg::Fullscreen => {
                 if let Some(call) = self.call_mut().filter(|c| c.watching.is_some()) {
-                    call.view = voice::View::Full;
-                    call.volume_panel = None;
+                    call.enter_full();
+                }
+                Task::none()
+            }
+            Msg::ToggleFoco => {
+                if let Some(call) = self.call_mut() {
+                    call.toggle_foco();
+                }
+                Task::none()
+            }
+            Msg::FocoOuve(name) => {
+                if let Some(call) = self.call_mut() {
+                    call.toggle_foco_person(&name);
+                }
+                Task::none()
+            }
+            Msg::CloseEnded => {
+                if let Some(call) = self.call_mut() {
+                    call.ended = None;
+                }
+                Task::none()
+            }
+            Msg::ToggleTheater => {
+                let covered =
+                    self.news || matches!(&self.screen, Screen::Main(m) if m.settings.is_some());
+                if let Some(call) = self.call_mut().filter(|c| c.watching.is_some() && !covered) {
+                    // De dentro da tela cheia o T não faz nada: o Esc volta primeiro.
+                    if !call.fullscreen() {
+                        call.toggle_theater();
+                    }
                 }
                 Task::none()
             }
@@ -1452,10 +1492,9 @@ impl App {
                     self.news || matches!(&self.screen, Screen::Main(m) if m.settings.is_some());
                 if let Some(call) = self.call_mut().filter(|c| c.watching.is_some() && !covered) {
                     if call.fullscreen() {
-                        call.view = voice::View::Focus;
+                        call.leave_stage();
                     } else {
-                        call.view = voice::View::Full;
-                        call.volume_panel = None;
+                        call.enter_full();
                     }
                 }
                 Task::none()
@@ -2575,11 +2614,15 @@ fn keys(event: keyboard::Event) -> Option<Msg> {
             match c.to_lowercase().as_str() {
                 "m" => Some(Msg::ToggleMic),
                 "d" => Some(Msg::ToggleDeafen),
+                "f" => Some(Msg::ToggleFoco),
                 _ => None,
             }
         }
         Key::Character(c) if modifiers.is_empty() && !repeat && c.eq_ignore_ascii_case("f") => {
             Some(Msg::ToggleFullscreen)
+        }
+        Key::Character(c) if modifiers.is_empty() && !repeat && c.eq_ignore_ascii_case("t") => {
+            Some(Msg::ToggleTheater)
         }
         _ => None,
     }
@@ -3796,6 +3839,213 @@ mod tests {
             !main_of(&mut a).full_window,
             "a janela não fica presa em tela cheia"
         );
+    }
+
+    fn transmitindo(on: bool) -> Vec<call::Live> {
+        let mut l = voice::test_live("Ana", false);
+        l.screen_share = on;
+        vec![l]
+    }
+
+    /// Assistindo a Ana, com a transmissão no ar.
+    fn assistindo() -> (App, u64) {
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(true)),
+        ));
+        let _ = a.update(Msg::Watch(Some("Ana__1".into())));
+        (a, id)
+    }
+
+    #[test]
+    fn atalho_do_modo_foco_e_do_teatro() {
+        use keyboard::Modifiers as M;
+        let ctrl_shift = M::CTRL | M::SHIFT;
+        assert!(matches!(
+            tecla("F", ctrl_shift, false),
+            Some(Msg::ToggleFoco)
+        ));
+        assert!(tecla("f", ctrl_shift, true).is_none(), "tecla segurada");
+        assert!(matches!(
+            tecla("t", M::empty(), false),
+            Some(Msg::ToggleTheater)
+        ));
+        assert!(tecla("t", M::CTRL, false).is_none(), "T com modificador");
+    }
+
+    #[test]
+    fn modo_foco_nasce_desligado_marca_pessoas_e_aparece_na_faixa() {
+        let mut a = in_call(&["Ana", "Bia"]);
+        assert!(!call_of(&mut a).foco.on, "nasce desligado");
+        assert!(simulador(&a).find("MODO FOCO").is_err(), "sem faixa");
+
+        // Marcar com o foco desligado só guarda: ninguém é calado.
+        let _ = a.update(Msg::FocoOuve("Ana".into()));
+        assert!(!call_of(&mut a).foco.on);
+        let _ = a.update(Msg::ToggleFoco);
+        assert!(call_of(&mut a).foco.on);
+        assert!(simulador(&a).find("MODO FOCO").is_ok());
+        assert!(
+            simulador(&a).find("você está ouvindo só Ana").is_ok(),
+            "diz quem segue audível"
+        );
+
+        let _ = a.update(Msg::FocoOuve("Ana".into()));
+        assert!(simulador(&a).find("você está ouvindo só ninguém").is_ok());
+
+        // Desligar tira a faixa e guarda as marcas, que valem na próxima vez.
+        let _ = a.update(Msg::FocoOuve("Bia".into()));
+        let _ = a.update(Msg::ToggleFoco);
+        assert!(!call_of(&mut a).foco.on);
+        assert_eq!(call_of(&mut a).foco.allowed.len(), 1);
+        assert!(simulador(&a).find("MODO FOCO").is_err());
+    }
+
+    #[test]
+    fn foco_vale_so_nesta_call() {
+        let mut a = in_call(&["Ana"]);
+        let _ = a.update(Msg::ToggleFoco);
+        let _ = a.update(Msg::Leave);
+        let _ = a.update(Msg::JoinChannel("call".into()));
+        assert!(!call_of(&mut a).foco.on, "call nova nasce sem foco");
+    }
+
+    #[test]
+    fn teatro_e_tela_cheia_convivem() {
+        let (mut a, _) = assistindo();
+        let _ = a.update(Msg::ToggleTheater);
+        assert_eq!(call_of(&mut a).view, voice::View::Theater);
+        assert!(call_of(&mut a).stage_only());
+        assert!(!main_of(&mut a).full_window, "teatro não pega o monitor");
+        // Sem sidebar: o canal "Jogando" só existe nela.
+        assert!(simulador(&a).find("Jogando").is_err(), "teatro sem sidebar");
+
+        // F no teatro liga a tela cheia do sistema; Esc volta pro teatro, não pro Foco.
+        let _ = a.update(Msg::ToggleFullscreen);
+        assert_eq!(call_of(&mut a).view, voice::View::Full);
+        assert!(main_of(&mut a).full_window);
+        let _ = a.update(Msg::Escape);
+        assert_eq!(call_of(&mut a).view, voice::View::Theater);
+        assert!(!main_of(&mut a).full_window);
+        // F de novo e F outra vez: mesmo caminho de volta.
+        let _ = a.update(Msg::ToggleFullscreen);
+        let _ = a.update(Msg::ToggleFullscreen);
+        assert_eq!(call_of(&mut a).view, voice::View::Theater);
+
+        // Esc no teatro sai pro Foco, e a tela cheia vinda do Foco continua voltando pra ele.
+        let _ = a.update(Msg::Escape);
+        assert_eq!(call_of(&mut a).view, voice::View::Focus);
+        assert!(simulador(&a).find("Jogando").is_ok(), "sidebar de volta");
+        let _ = a.update(Msg::ToggleFullscreen);
+        let _ = a.update(Msg::Escape);
+        assert_eq!(call_of(&mut a).view, voice::View::Focus);
+
+        // O T na tela cheia não faz nada; fora dela, alterna.
+        let _ = a.update(Msg::ToggleFullscreen);
+        let _ = a.update(Msg::ToggleTheater);
+        assert_eq!(call_of(&mut a).view, voice::View::Full);
+        let _ = a.update(Msg::Escape);
+        let _ = a.update(Msg::ToggleTheater);
+        assert_eq!(call_of(&mut a).view, voice::View::Theater);
+        let _ = a.update(Msg::ToggleTheater);
+        assert_eq!(call_of(&mut a).view, voice::View::Focus);
+    }
+
+    #[test]
+    fn teatro_tem_o_mudo_da_live_e_a_transmissao_parada_tira_do_teatro() {
+        let (mut a, id) = assistindo();
+        let _ = a.update(Msg::ToggleTheater);
+        let _ = a.update(Msg::MutePerson("Ana · tela".into()));
+        assert_eq!(a.config.volume_of("Ana · tela"), 0, "mudou a live");
+        assert_eq!(a.config.volume_of("Ana"), 71, "a voz não");
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(false)),
+        ));
+        assert_eq!(call_of(&mut a).view, voice::View::Tile);
+        assert!(!call_of(&mut a).stage_only());
+    }
+
+    #[test]
+    fn cartaz_de_fim_de_transmissao_fica_ate_fechar_ou_a_pessoa_voltar() {
+        let (mut a, id) = assistindo();
+        assert!(call_of(&mut a).ended.is_none());
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(false)),
+        ));
+        assert_eq!(call_of(&mut a).watching, None);
+        assert_eq!(
+            call_of(&mut a).ended.as_ref().map(|e| e.name.as_str()),
+            Some("Ana")
+        );
+        assert!(simulador(&a).find("A transmissão terminou").is_ok());
+
+        // Fechar tira o cartaz.
+        let _ = a.update(Msg::CloseEnded);
+        assert!(call_of(&mut a).ended.is_none());
+        assert!(simulador(&a).find("A transmissão terminou").is_err());
+
+        // Sem fechar, a pessoa voltando reabre a transmissão sozinha.
+        let _ = a.update(Msg::Watch(Some("Ana__1".into())));
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(true)),
+        ));
+        let _ = a.update(Msg::Watch(Some("Ana__1".into())));
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(false)),
+        ));
+        assert!(call_of(&mut a).ended.is_some());
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Participants(transmitindo(true)),
+        ));
+        assert!(call_of(&mut a).ended.is_none());
+        assert_eq!(call_of(&mut a).watching.as_deref(), Some("Ana__1"));
+    }
+
+    /// Na janela mínima o texto da faixa cede, e o Desligar fica no palco: antes ele passava
+    /// por cima da lista de membros.
+    #[test]
+    fn desligar_da_faixa_do_foco_nao_invade_os_membros() {
+        use iced_test::selector::Candidate;
+
+        let mut a = in_call(&["Ana", "Bruno com nome bem comprido demais"]);
+        let _ = a.update(Msg::ToggleFoco);
+        let settings = iced::Settings {
+            fonts: theme::FONTS.map(Into::into).to_vec(),
+            default_font: theme::BODY,
+            ..iced::Settings::default()
+        };
+        let mut ui = iced_test::simulator::Simulator::with_size(
+            settings,
+            iced::Size::new(860.0, 560.0),
+            a.view(),
+        );
+        let desligar = ui.find("Desligar").expect("Desligar").bounds();
+        let membros = ui
+            .find(|c: Candidate<'_>| match c {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content.starts_with("Membros") => Some(bounds),
+                _ => None,
+            })
+            .expect("Membros");
+        assert!(
+            desligar.x + desligar.width <= membros.x,
+            "o Desligar {desligar:?} invade a lista {membros:?}"
+        );
+    }
+
+    #[test]
+    fn parar_de_assistir_por_conta_propria_nao_mostra_cartaz() {
+        let (mut a, _) = assistindo();
+        let _ = a.update(Msg::Watch(None));
+        assert!(call_of(&mut a).ended.is_none());
     }
 
     #[test]
@@ -5504,6 +5754,51 @@ mod tests {
         // Carla mutada pra mim: o botão fixo na sidebar fica à esquerda do LIVE.
         let _ = a.update(Msg::MutePerson("Carla".into()));
         print(&a, "sidebar-mudo-live");
+
+        // Modo foco: faixa vermelha com quem segue audível, e a marca no cartão da pessoa.
+        let (mut a, _) = palco(4);
+        let _ = a.update(Msg::FocoOuve("Ana".into()));
+        let _ = a.update(Msg::ToggleFoco);
+        print(&a, "palco-modo-foco");
+        let _ = a.update(Msg::OpenVolume("Bruno com nome bem comprido demais".into()));
+        print(&a, "palco-modo-foco-volume");
+        let _ = a.update(Msg::CloseVolume);
+        let _ = a.update(Msg::FocoOuve("Ana".into()));
+        print_at(&a, "palco-modo-foco-ninguem", Size::new(860.0, 560.0));
+
+        // Modo teatro e tela cheia, e o cartaz quando a transmissão acaba.
+        let (mut a, id) = palco(4);
+        let mut lista = call_of(&mut a).live.clone().unwrap();
+        lista
+            .iter_mut()
+            .find(|l| l.name == "Carla")
+            .unwrap()
+            .screen_share = true;
+        let _ = a.update(Msg::CallEvent(id, call::Event::Participants(lista.clone())));
+        let _ = a.update(Msg::Watch(Some("Carla__1".into())));
+        call_of(&mut a).screen = Some(alocada(640, 360));
+        let _ = a.update(Msg::ToggleTheater);
+        print(&a, "teatro");
+        let _ = a.update(Msg::ToggleFoco);
+        let _ = a.update(Msg::ToggleFullscreen);
+        print(&a, "teatro-tela-cheia-foco");
+        let _ = a.update(Msg::ToggleFoco);
+        let _ = a.update(Msg::Escape);
+        let _ = a.update(Msg::Escape);
+        lista
+            .iter_mut()
+            .find(|l| l.name == "Carla")
+            .unwrap()
+            .screen_share = false;
+        let _ = a.update(Msg::CallEvent(id, call::Event::Participants(lista.clone())));
+        print(&a, "tela-encerrada");
+        let _ = a.update(Msg::CloseEnded);
+        call_of(&mut a).ended = Some(voice::Ended {
+            identity: "Carla__1".into(),
+            name: "Carla".into(),
+            frame: None,
+        });
+        print_at(&a, "tela-encerrada-sem-quadro", Size::new(860.0, 560.0));
 
         let mut a = voice_app();
         let _ = a.update(Msg::JoinChannel("call".into()));
