@@ -26,10 +26,12 @@ use crate::soundboard::{self, Cooldown};
 pub(super) const NOTICE_FOR: Duration = Duration::from_millis(2500);
 const WIDTH: f32 = 340.0;
 const COLUMNS: usize = 3;
-/// Altura da grade a partir da qual ela rola: quatro fileiras.
-const GRID: f32 = 196.0;
-/// Do primeiro botão ao fim da fileira: o botão (8 + texto de 2 linhas + 8) e o espaço.
-const ROW: f32 = 49.0;
+/// Altura de todo botão da grade: 8 + duas linhas de texto + 8. Com altura fixa, nome de uma
+/// linha fica no meio e a fileira não sai torta ao lado de um de duas. Mais de duas é cortado.
+const BUTTON: f32 = 50.0;
+const SPACING: f32 = 6.0;
+/// Fileiras visíveis antes de a grade rolar.
+const ROWS: usize = 4;
 /// Os formatos que o site aceita, no seletor de arquivo.
 const FORMATS: crate::chat::Filter = ("Áudio", &["*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a"]);
 /// Mesmo teto do upload de som no servidor.
@@ -801,9 +803,9 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
 
 /// Botões com o nome do som, em [`COLUMNS`] colunas, rolando depois de quatro fileiras.
 fn grid(list: &[Sound]) -> Element<'_, App> {
-    let mut rows = Column::new().spacing(6);
+    let mut rows = Column::new().spacing(SPACING);
     for chunk in list.chunks(COLUMNS) {
-        let mut line = Row::new().spacing(6);
+        let mut line = Row::new().spacing(SPACING);
         for sound in chunk {
             let name = text(&sound.name)
                 .size(13)
@@ -811,9 +813,10 @@ fn grid(list: &[Sound]) -> Element<'_, App> {
                 .center()
                 .wrapping(Wrapping::WordOrGlyph);
             line = line.push(
-                button(container(name).center_x(Length::Fill))
+                button(container(name).center(Length::Fill).clip(true))
                     .padding([8, 6])
                     .width(Length::FillPortion(1))
+                    .height(BUTTON)
                     .style(theme::outline)
                     .on_press(App::Soundboard(Msg::Play(sound.clone()))),
             );
@@ -823,7 +826,8 @@ fn grid(list: &[Sound]) -> Element<'_, App> {
         }
         rows = rows.push(line);
     }
-    let height = (list.len().div_ceil(COLUMNS) as f32 * ROW).min(GRID);
+    let shown = list.len().div_ceil(COLUMNS).min(ROWS) as f32;
+    let height = shown * (BUTTON + SPACING) - SPACING;
     scrollable(rows)
         .height(height)
         .style(theme::thin_scroll)

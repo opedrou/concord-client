@@ -4637,6 +4637,40 @@ mod tests {
         assert_eq!(aviso(&mut a), None, "parar tira o aviso");
     }
 
+    /// Print do Pedro: "peido" (uma linha) ficava num botão mais baixo que "porra é mt bom"
+    /// (duas), e a fileira saía torta.
+    #[test]
+    fn soundboard_fileira_tem_botoes_da_mesma_altura() {
+        use iced_test::selector::Candidate;
+
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let _ = a.update(Msg::Soundboard(board::Msg::Open));
+        let sons = ["peido", "porra é mt bom", "vaca leiteira", "venon"]
+            .iter()
+            .zip(1..)
+            .map(|(nome, i)| som(i, nome))
+            .collect();
+        let _ = a.update(Msg::Soundboard(board::Msg::Listed(id, Ok(sons))));
+        let mut ui = simulador(&a);
+        let mut meio = |nome: &'static str| {
+            let b = ui
+                .find(move |c: Candidate<'_>| match c {
+                    Candidate::Text {
+                        content, bounds, ..
+                    } if content == nome => Some(bounds),
+                    _ => None,
+                })
+                .unwrap_or_else(|_| panic!("sem o som {nome}"));
+            b.y + b.height / 2.0
+        };
+        let (um, dois, tres) = (meio("peido"), meio("porra é mt bom"), meio("vaca leiteira"));
+        assert!(
+            (um - dois).abs() < 0.5 && (tres - dois).abs() < 0.5,
+            "nomes da mesma fileira fora do mesmo meio: {um} {dois} {tres}"
+        );
+    }
+
     fn fala(id: &str, from: &str, at: i64, text: &str) -> crate::talk::Line {
         crate::talk::Line {
             id: id.into(),
