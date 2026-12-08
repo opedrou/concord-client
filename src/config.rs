@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::audio::{
     AudioPrefs, GAIN_DEFAULT_DB, GAIN_MAX_DB, GAIN_MIN_DB, MANUAL_DEFAULT_DB, MANUAL_MAX_DB,
-    MANUAL_MIN_DB, MicGain, NoiseLevel, Sensitivity,
+    MANUAL_MIN_DB, MicGain, NoiseLevel, Sensitivity, VoiceFx,
 };
 use crate::share::{Quality, Source};
 
@@ -81,6 +81,8 @@ pub struct Config {
     pub tile_bg: TileBg,
     /// Configurações › Experimental: modificador de voz. Desligado até ser testado.
     pub voice_fx_on: bool,
+    /// Os sliders do modificador, guardados também com ele desligado.
+    pub voice_fx: VoiceFx,
     /// Configurações › Experimental: overlay por cima do jogo. Desligado até ser testado.
     pub overlay_on: bool,
 }
@@ -144,6 +146,7 @@ impl Default for Config {
             ring: RingStyle::default(),
             tile_bg: TileBg::default(),
             voice_fx_on: false,
+            voice_fx: VoiceFx::default(),
             overlay_on: false,
         }
     }
@@ -183,6 +186,7 @@ impl Config {
             c.mic_gain = MicGain::Manual(c.manual_gain_db);
         }
         c.volumes.values_mut().for_each(|v| *v = (*v).min(100));
+        c.voice_fx = c.voice_fx.clamped();
         c
     }
 
@@ -206,7 +210,7 @@ impl Config {
             "servidor {}, entrada {}, saída {}, ruído {:?}, sensibilidade {:?}, ganho {:?}, \
              volume geral {}, soundboard {}, minha soundboard {}, volumes {volumes:?}, \
              mic mudo {}, surdo {}, transmissão {:?} com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}, \
-             câmera {} com fundo {:?}",
+             câmera {} com fundo {:?}, modificador de voz {:?}",
             self.server.as_deref().unwrap_or("nenhum"),
             self.input.as_deref().unwrap_or("padrão"),
             self.output.as_deref().unwrap_or("padrão"),
@@ -225,6 +229,7 @@ impl Config {
             self.greeted_on.as_deref().unwrap_or("nunca"),
             self.camera.as_deref().unwrap_or("padrão"),
             self.camera_background,
+            self.voice_fx(),
         );
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if *last != text {
@@ -240,9 +245,15 @@ impl Config {
             noise: self.noise,
             sensitivity: self.sensitivity,
             mic_gain: self.mic_gain,
+            voice_fx: self.voice_fx(),
             master: self.master_volume,
             volumes: self.volumes.clone(),
         }
+    }
+
+    /// O que vai pro motor: os sliders só com o interruptor ligado.
+    pub fn voice_fx(&self) -> Option<VoiceFx> {
+        self.voice_fx_on.then_some(self.voice_fx)
     }
 
     /// Desligar o automático volta ao último limiar manual.

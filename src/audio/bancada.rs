@@ -109,6 +109,7 @@ pub(crate) fn prefs(noise: NoiseLevel) -> AudioPrefs {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     }
 }
 
