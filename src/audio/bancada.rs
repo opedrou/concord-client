@@ -1935,3 +1935,7 @@ async fn bancada_chat_call() {
     call.leave();
     evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
 }
+
+#[cfg(test)]
+#[path = "bancada_gtcrn.rs"]
+mod gtcrn_bench;

@@ -6,6 +6,7 @@ use nnnoiseless::DenoiseState;
 use super::{
     FRAME, Meter, MicGain, NoiseLevel, RATE, Sensitivity,
     gate::{Gate, level_db},
+    gtcrn::{self, Gtcrn},
 };
 
 /// A bancada mede sem o gate, que zera a sobra de eco e esconderia o trabalho do APM.
@@ -31,7 +32,21 @@ pub struct MicChain {
     meter: Meter,
     noise: NoiseLevel,
     gain: MicGain,
+    /// O nível de antes da última troca: de onde vem a mistura que entra no GTCRN.
+    previous: NoiseLevel,
+    /// Existe enquanto o nível é GTCRN e o modelo já carregou, mais o bloco da saída.
+    gtcrn: Option<Gtcrn>,
+    /// Troca de nível pro GTCRN ou dele: mistura o bloco todo pra não dar degrau.
+    fade: Option<Fade>,
     pub muted: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fade {
+    /// Do que vinha antes pro GTCRN.
+    In,
+    /// Do GTCRN pro que vem agora.
+    Out,
 }
 
 /// O AGC fica ligado no automático: mic a 25% sem ganho automático sai baixo demais. No
@@ -58,6 +73,9 @@ fn limit(sample: f32) -> i16 {
 
 impl MicChain {
     pub fn new(noise: NoiseLevel, sensitivity: Sensitivity, gain: MicGain, meter: Meter) -> Self {
+        if noise == NoiseLevel::Gtcrn {
+            gtcrn::preload();
+        }
         MicChain {
             apm: new_apm(noise, gain),
             rnnoise: DenoiseState::new(),
@@ -65,6 +83,9 @@ impl MicChain {
             meter,
             noise,
             gain,
+            previous: noise,
+            gtcrn: None,
+            fade: None,
             muted: true,
         }
     }
@@ -74,6 +95,12 @@ impl MicChain {
     pub fn set_noise(&mut self, noise: NoiseLevel) {
         if (noise == NoiseLevel::Apm) != (self.noise == NoiseLevel::Apm) {
             self.apm = new_apm(noise, self.gain);
+        }
+        if noise == NoiseLevel::Gtcrn {
+            gtcrn::preload();
+        }
+        if noise != self.noise {
+            self.previous = self.noise;
         }
         self.noise = noise;
     }
@@ -141,16 +168,66 @@ impl MicChain {
         let input = block.map(|s| s as f32 * gain);
         let mut output = [0f32; FRAME];
         let voice = self.rnnoise.process_frame(&mut output, &input);
-        let clean = if self.noise == NoiseLevel::Rnnoise {
+        let base = if self.noise == NoiseLevel::Rnnoise {
             output
         } else {
             input
         };
+        let clean = self.gtcrn(&input, base, output);
         *block = match self.gain {
             MicGain::Auto => clean.map(|s| s as i16),
             MicGain::Manual(_) => clean.map(limit),
         };
         voice
+    }
+}
+
+impl MicChain {
+    /// Tempo do modelo, pra bancada.
+    #[cfg(test)]
+    pub fn gtcrn_stats(&self) -> Option<gtcrn::Stats> {
+        self.gtcrn.as_ref().map(|g| g.stats)
+    }
+
+    /// O GTCRN limpa o bloco que o RNNoise também viu, e o RNNoise segue só como detector
+    /// de voz do limitador. Nasce quando o modelo termina de carregar (até lá passa o
+    /// bloco como veio) e morre depois do bloco de saída.
+    fn gtcrn(
+        &mut self,
+        input: &[f32; FRAME],
+        base: [f32; FRAME],
+        rnnoise: [f32; FRAME],
+    ) -> [f32; FRAME] {
+        let wanted = self.noise == NoiseLevel::Gtcrn;
+        if wanted && self.gtcrn.is_none() {
+            if let Some(model) = gtcrn::model() {
+                self.gtcrn = Some(Gtcrn::new(model));
+                self.fade = Some(Fade::In);
+            }
+        } else if !wanted && self.gtcrn.is_some() && self.fade != Some(Fade::Out) {
+            self.fade = Some(Fade::Out);
+        }
+        let Some(g) = self.gtcrn.as_mut() else {
+            return base;
+        };
+        let cleaned = g.process(input);
+        let fade = self.fade.take();
+        if fade == Some(Fade::Out) {
+            self.gtcrn = None;
+        }
+        let mix = |from: &[f32; FRAME], to: &[f32; FRAME]| {
+            std::array::from_fn(|i| {
+                let w = (i + 1) as f32 / FRAME as f32;
+                from[i] * (1.0 - w) + to[i] * w
+            })
+        };
+        match fade {
+            // Entrando, parte do que o nível anterior estava entregando.
+            Some(Fade::In) if self.previous == NoiseLevel::Rnnoise => mix(&rnnoise, &cleaned),
+            Some(Fade::In) => mix(input, &cleaned),
+            Some(Fade::Out) => mix(&cleaned, &base),
+            None => cleaned,
+        }
     }
 }
 
@@ -290,6 +367,73 @@ mod tests {
             chain.set_noise(level);
             assert!(chain.process(&mut speech_like(t)).is_some());
         }
+    }
+
+    /// Espera o modelo carregar: nos testes não existe thread de áudio com pressa.
+    fn gtcrn_chain() -> MicChain {
+        super::super::gtcrn::model_blocking();
+        let mut chain = MicChain::new(
+            NoiseLevel::Gtcrn,
+            Sensitivity::Manual(-80.0),
+            MicGain::Auto,
+            Meter::new(),
+        );
+        chain.muted = false;
+        chain
+    }
+
+    #[test]
+    fn gtcrn_entrega_blocos_de_480_e_o_rnnoise_segue_como_detector_de_voz() {
+        let mut chain = gtcrn_chain();
+        let mut voice = 0.0;
+        for t in 0..100 {
+            chain.reverse(&mut [0; FRAME]);
+            let mut block = speech_like(t);
+            voice += chain.denoise(&mut block);
+            assert_eq!(
+                chain.process(&mut speech_like(t)).expect("bloco").len(),
+                FRAME
+            );
+        }
+        assert!(chain.gtcrn.is_some());
+        assert!(voice > 0.0, "o RNNoise segue rodando no nível GTCRN");
+    }
+
+    #[test]
+    fn trocar_pro_gtcrn_e_de_volta_no_meio_nao_da_degrau_nem_panico() {
+        let mut chain = gtcrn_chain();
+        chain.set_noise(NoiseLevel::Off);
+        let mut last = 0i32;
+        let mut worst_step = 0i32;
+        let mut t = 0;
+        for level in [
+            NoiseLevel::Off,
+            NoiseLevel::Gtcrn,
+            NoiseLevel::Rnnoise,
+            NoiseLevel::Gtcrn,
+            NoiseLevel::Apm,
+            NoiseLevel::Off,
+        ] {
+            chain.set_noise(level);
+            for _ in 0..30 {
+                let mut block = speech_like(t);
+                chain.denoise(&mut block);
+                for s in block {
+                    let step = (s as i32 - last).abs();
+                    worst_step = worst_step.max(step);
+                    last = s as i32;
+                }
+                t += 1;
+            }
+        }
+        // O tom tem 220 Hz e pico de 9000: o maior passo natural é bem menor que isso.
+        // Degrau de troca sem mistura passaria de 4000.
+        assert!(
+            worst_step < 1500,
+            "{worst_step} na troca pra {:?}",
+            chain.noise
+        );
+        assert!(chain.gtcrn.is_none(), "saiu do nível, soltou o modelo");
     }
 
     #[test]
