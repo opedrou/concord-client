@@ -113,6 +113,9 @@ livekit = { path = "vendor/livekit" }
 # (`vendor/webrtc-sys/src/vaapi`, procurar "Concord:"). Subir o livekit exige copiar de novo
 # e reaplicar.
 webrtc-sys = { path = "vendor/webrtc-sys" }
+# Cópia do iced_wgpu 0.14.0 que deixa escolher a apresentação do DX12 pela variável de ambiente
+# (procurar "Concord:"). Subir o iced exige copiar de novo e reaplicar.
+iced_wgpu = { path = "vendor/iced_wgpu" }
 
 [build-dependencies]
 # Ícone embutido no .exe do Windows (`build.rs`).
