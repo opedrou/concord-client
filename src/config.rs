@@ -65,8 +65,6 @@ pub struct Config {
     pub notifications: bool,
     /// Interruptor "Iniciar com o computador", em segundo plano (`crate::autostart`).
     pub autostart: bool,
-    /// Data local (`AAAA-MM-DD`) do último som de abertura: toca na primeira do dia.
-    pub greeted_on: Option<String>,
     /// Slug do último canal de voz em que entrou: o "Voltar pra" da home.
     pub last_voice: Option<String>,
     /// Nome da câmera; `None` é a primeira que o sistema lista.
@@ -138,7 +136,6 @@ impl Default for Config {
             seen_version: None,
             notifications: true,
             autostart: true,
-            greeted_on: None,
             last_voice: None,
             camera: None,
             camera_background: crate::camera::Background::default(),
@@ -209,7 +206,7 @@ impl Config {
         let text = format!(
             "servidor {}, entrada {}, saída {}, ruído {:?}, sensibilidade {:?}, ganho {:?}, \
              volume geral {}, soundboard {}, minha soundboard {}, volumes {volumes:?}, \
-             mic mudo {}, surdo {}, transmissão {:?} com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}, \
+             mic mudo {}, surdo {}, transmissão {:?} com áudio {}, notificações {}, iniciar com o computador {}, \
              câmera {} com fundo {:?}, modificador de voz {:?}",
             self.server.as_deref().unwrap_or("nenhum"),
             self.input.as_deref().unwrap_or("padrão"),
@@ -226,7 +223,6 @@ impl Config {
             self.share_audio,
             self.notifications,
             self.autostart,
-            self.greeted_on.as_deref().unwrap_or("nunca"),
             self.camera.as_deref().unwrap_or("padrão"),
             self.camera_background,
             self.voice_fx(),
@@ -561,16 +557,21 @@ mod tests {
     #[test]
     fn notificacoes_e_autostart_vem_ligados_e_voltam_do_arquivo() {
         let c: Config = serde_json::from_str(r#"{"mic_muted":true}"#).unwrap();
-        assert!(c.notifications && c.autostart && c.greeted_on.is_none());
+        assert!(c.notifications && c.autostart);
         let c = Config {
             notifications: false,
             autostart: false,
-            greeted_on: Some("2026-11-18".into()),
             ..Config::default()
         };
         let c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert!(!c.notifications && !c.autostart);
-        assert_eq!(c.greeted_on.as_deref(), Some("2026-11-18"));
+    }
+
+    #[test]
+    fn config_com_campo_que_saiu_abre_igual() {
+        let c: Config =
+            serde_json::from_str(r#"{"server":"https://a.b","greeted_on":"2026-11-18"}"#).unwrap();
+        assert_eq!(c.server.as_deref(), Some("https://a.b"));
     }
 
     #[test]

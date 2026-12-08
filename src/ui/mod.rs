@@ -661,11 +661,6 @@ fn inbox(Inbox(client, ..): &Inbox) -> impl futures_util::Stream<Item = Live<Not
     crate::notify::live(client.clone())
 }
 
-/// Som de abertura: a data local de hoje é outra que a do último.
-fn should_greet(last: Option<&str>, today: &str) -> bool {
-    last != Some(today)
-}
-
 fn connect(server: String) -> Task<Msg> {
     Task::future(async move {
         let cookie = session::load(server.clone()).await;
@@ -994,7 +989,6 @@ impl App {
                     return Task::none();
                 };
                 m.channels = channels;
-                self.greet();
                 self.run_pending()
             }
             Msg::Channels(Err(e)) => self.main_failed(e),
@@ -1941,19 +1935,6 @@ impl App {
             Pending::Join(slug) => self.join_channel(slug),
             Pending::Chat(channel) => self.chat(channel, chat::Msg::Open),
         }
-    }
-
-    /// Som de abertura, na primeira vez do dia que a janela abre. O boot em segundo plano não
-    /// toca: abrir a janela depois busca os canais de novo, e toca aí.
-    fn greet(&mut self) {
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        if self.window.is_none() || !should_greet(self.config.greeted_on.as_deref(), &today) {
-            return;
-        }
-        log!("som de abertura, primeira janela do dia");
-        self.chime(Effect::Hello);
-        self.config.greeted_on = Some(today);
-        self.persist();
     }
 
     fn soundboard(&mut self, msg: board::Msg) -> Task<Msg> {
@@ -3337,31 +3318,6 @@ mod tests {
 
     fn chimes() -> Vec<Effect> {
         CHIMES.with(|c| c.take())
-    }
-
-    #[test]
-    fn som_de_abertura_so_na_primeira_janela_do_dia() {
-        assert!(should_greet(None, "2026-11-18"));
-        assert!(should_greet(Some("2026-11-17"), "2026-11-18"));
-        assert!(!should_greet(Some("2026-11-18"), "2026-11-18"));
-
-        // Boot em segundo plano: os canais chegam sem janela e não toca.
-        let mut a = main_app();
-        a.window = None;
-        chimes();
-        let _ = a.update(Msg::Channels(Ok(Vec::new())));
-        assert!(chimes().is_empty() && a.config.greeted_on.is_none());
-
-        // Abre a janela: busca os canais de novo e toca, uma vez no dia.
-        let _ = a.update(Msg::Show);
-        let antes = saves();
-        let _ = a.update(Msg::Channels(Ok(Vec::new())));
-        assert_eq!(chimes(), [Effect::Hello]);
-        assert_eq!(saves(), antes + 1);
-        let hoje = chrono::Local::now().format("%Y-%m-%d").to_string();
-        assert_eq!(a.config.greeted_on.as_deref(), Some(hoje.as_str()));
-        let _ = a.update(Msg::Channels(Ok(Vec::new())));
-        assert!(chimes().is_empty());
     }
 
     fn tecla(key: &str, modifiers: keyboard::Modifiers, repeat: bool) -> Option<Msg> {

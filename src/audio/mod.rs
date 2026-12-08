@@ -163,11 +163,6 @@ pub fn devices() -> Devices {
 /// -3,5 dBFS, RMS -19 dBFS):
 /// `ffmpeg -i X.wav -af "pan=mono|c0=FL,volume=8dB" -f s16le -ar 48000 assets/sounds/notify.pcm`
 ///
-/// O `hello.pcm` veio de um wav estéreo de 96 kHz, com os canais quase iguais: a média só perde
-/// 1 dB. Sobe 2 dB: metade da amplitude dos outros, porque toca sozinho ao abrir e assustava
-/// (pico -8,8 dBFS, RMS -29,8 dBFS, 2,6 s):
-/// `ffmpeg -i X.wav -af "volume=2dB" -f s16le -ar 48000 -ac 1 assets/sounds/hello.pcm`
-///
 /// O `on.pcm` e o `off.pcm` são sintetizados: duas notas de 60 e 70 ms, dó e sol, que sobem
 /// ao ligar e descem ao desligar (130 ms, pico -15,5 dBFS, RMS -23 dBFS). `A B` é
 /// `523.25 783.99` no `on` e `783.99 523.25` no `off`:
@@ -180,8 +175,6 @@ pub enum Effect {
     StreamStop,
     /// Chamado pra call ou marcado com `@`.
     Notify,
-    /// Primeira abertura da janela no dia.
-    Hello,
     /// Mic ou fone ligado e desligado: confirmação curta do clique ou do atalho.
     On,
     Off,
@@ -195,7 +188,6 @@ impl Effect {
             Effect::StreamStart => include_bytes!("../../assets/sounds/stream-start.pcm"),
             Effect::StreamStop => include_bytes!("../../assets/sounds/stream-stop.pcm"),
             Effect::Notify => include_bytes!("../../assets/sounds/notify.pcm"),
-            Effect::Hello => include_bytes!("../../assets/sounds/hello.pcm"),
             Effect::On => include_bytes!("../../assets/sounds/on.pcm"),
             Effect::Off => include_bytes!("../../assets/sounds/off.pcm"),
         }
@@ -478,7 +470,6 @@ mod tests {
             (Effect::StreamStart, &sons),
             (Effect::StreamStop, &sons),
             (Effect::Notify, &sons),
-            (Effect::Hello, &sons),
             (Effect::On, &curtos),
             (Effect::Off, &curtos),
         ] {
