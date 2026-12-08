@@ -47,9 +47,14 @@ const ABOVE_BAR: f32 = 94.0;
 const BAR_ZONE: f32 = 140.0;
 /// Altura que a barra fixa da grade toma do palco: os tiles não ficam por baixo dela.
 const BAR_DOCK: f32 = 74.0;
-/// Palco mais estreito que isso (janela mínima com a lista de membros aberta): a barra aperta
-/// os espaços e o "Sair" vira ícone. A barra inteira com o "Sair" escrito pede uns 410.
-const BAR_FULL: f32 = 420.0;
+/// Palco mais estreito que isso: a barra aperta os espaços e o "Sair" vira ícone. A barra
+/// inteira (7 botões, a seta da transmissão, o separador e o "Sair" escrito) pede uns 550.
+const BAR_FULL: f32 = 560.0;
+/// O mesmo com "Fechar transmissão" no lugar do "Sair".
+const BAR_FULL_CLOSING: f32 = 680.0;
+/// Quadrado de um botão da barra. Apertada, ele encolhe até o mínimo pra todos caberem.
+const BAR_SQUARE: f32 = 46.0;
+const BAR_SQUARE_MIN: f32 = 30.0;
 /// Espectadores desenhados no tile da transmissão: o resto vira "+N". Como no site.
 const MAX_VIEWERS: usize = 3;
 const VIEWER_FACE: f32 = 18.0;
@@ -150,9 +155,9 @@ fn with_bar<'a>(
                 .padding(Padding::ZERO.bottom(dock))
         ];
         if call.bar_visible() {
-            let compact = area.width < BAR_FULL;
+            let compact = bar_compact(call, area.width);
             layers = layers.push(
-                container(bar(call, config, compact))
+                container(bar(call, config, area.width))
                     .center_x(Length::Fill)
                     .align_bottom(Length::Fill)
                     .padding([12, if compact { 8 } else { 20 }]),
@@ -714,10 +719,39 @@ fn ended_card(call: &ActiveCall) -> Option<Element<'_, Msg>> {
     )
 }
 
-fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'a, Msg> {
+/// Com a transmissão grande ou em tela cheia, o botão vermelho fecha ela, não a call.
+fn bar_closes_share(call: &ActiveCall) -> bool {
+    call.watching.is_some() && call.view != voice::View::Tile
+}
+
+/// O palco não tem largura pra barra inteira: "Sair" vira ícone e os espaços apertam.
+fn bar_compact(call: &ActiveCall, width: f32) -> bool {
+    width
+        < if bar_closes_share(call) {
+            BAR_FULL_CLOSING
+        } else {
+            BAR_FULL
+        }
+}
+
+/// Lado de cada quadrado da barra. Apertada, divide o que sobra entre os 8 (7 botões e o de
+/// sair, que vira quadrado): 16 de margem, 12 de padding, 7 vãos de 4 e a seta, se houver.
+fn bar_square(call: &ActiveCall, width: f32) -> f32 {
+    if !bar_compact(call, width) {
+        return BAR_SQUARE;
+    }
+    let arrow = if call.share == State::Live { 28.0 } else { 0.0 };
+    ((width - 16.0 - 12.0 - 28.0 - arrow) / 8.0)
+        .floor()
+        .clamp(BAR_SQUARE_MIN, BAR_SQUARE)
+}
+
+fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, Msg> {
+    let compact = bar_compact(call, width);
+    let side = bar_square(call, width);
     let square = |glyph, off, msg, tip| {
         let color = if off { DANGER } else { FG2 };
-        let b = button(container(icon(glyph, 20.0, color)).center(46))
+        let b = button(container(icon(glyph, 20.0, color)).center(side))
             .padding(0)
             .style(theme::bar_button(off))
             .on_press(msg);
@@ -757,7 +791,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
             20.0,
             if filming { ACCENT2 } else { FG2 },
         ))
-        .center(46),
+        .center(side),
     )
     .padding(0)
     .style(theme::bar_toggle(filming))
@@ -772,7 +806,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
     );
     let on_air = matches!(call.share, State::Choosing | State::Live);
     let screen =
-        button(container(icon(SCREEN, 20.0, if on_air { ACCENT2 } else { FG2 })).center(46))
+        button(container(icon(SCREEN, 20.0, if on_air { ACCENT2 } else { FG2 })).center(side))
             .padding(0)
             .style(theme::bar_toggle(on_air))
             .on_press_maybe(call.call.is_some().then_some(Msg::ShareButton));
@@ -789,7 +823,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
         let b = button(
             container(icon(CHEVRON_UP, 18.0, ACCENT2))
                 .center_x(26)
-                .center_y(46),
+                .center_y(side),
         )
         .padding(0)
         .style(theme::bar_toggle(true))
@@ -802,16 +836,17 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
         .align_y(Alignment::Center);
     let inviting = call.people.is_some();
     let invite =
-        button(container(icon(USER_PLUS, 20.0, if inviting { ACCENT2 } else { FG2 })).center(46))
+        button(container(icon(USER_PLUS, 20.0, if inviting { ACCENT2 } else { FG2 })).center(side))
             .padding(0)
             .style(theme::bar_toggle(inviting))
             .on_press(Msg::People(people::Msg::Open));
-    let invite = tipped(invite.into(), "Chamar pessoas");
+    let invite = tipped(container(invite).id("chamar").into(), "Chamar pessoas");
     let open = call.board.open;
-    let sounds = button(container(icon(MUSIC, 20.0, if open { ACCENT2 } else { FG2 })).center(46))
-        .padding(0)
-        .style(theme::bar_toggle(open))
-        .on_press(Msg::Soundboard(board::Msg::Open));
+    let sounds =
+        button(container(icon(MUSIC, 20.0, if open { ACCENT2 } else { FG2 })).center(side))
+            .padding(0)
+            .style(theme::bar_toggle(open))
+            .on_press(Msg::Soundboard(board::Msg::Open));
     let sounds = tipped(sounds.into(), "Soundboard");
     let talking = call.talk.open;
     let unread = call.talk.unread;
@@ -822,7 +857,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
     } else {
         FG2
     };
-    let chat = button(container(icon(MESSAGE, 20.0, glyph)).center(46))
+    let chat = button(container(icon(MESSAGE, 20.0, glyph)).center(side))
         .padding(0)
         .style(theme::bar_toggle(talking))
         .on_press(Msg::Talk(talk::Msg::Open));
@@ -838,8 +873,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
         .width(1)
         .height(28)
         .style(theme::fill(BORDER2));
-    // Com a transmissão grande ou em tela cheia, o botão vermelho fecha ela, não a call.
-    let closing = call.watching.is_some() && call.view != voice::View::Tile;
+    let closing = bar_closes_share(call);
     let (label, msg) = if closing {
         ("Fechar transmissão", Msg::Watch(None))
     } else {
@@ -847,13 +881,13 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
     };
     let leave: Element<'_, Msg> = if compact {
         let glyph = if closing { CLOSE } else { PHONE_OFF };
-        let b = button(container(icon(glyph, 20.0, FG)).center(46))
+        let b = button(container(icon(glyph, 20.0, FG)).center(side))
             .padding(0)
             .style(theme::leave)
             .on_press(msg);
-        tipped(b.into(), label)
+        tipped(container(b).id("sair").into(), label)
     } else {
-        button(
+        let b = button(
             text(label)
                 .size(15)
                 .font(theme::BOLD)
@@ -861,10 +895,10 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
                 .height(Length::Fill),
         )
         .padding([0, 20])
-        .height(46)
+        .height(BAR_SQUARE)
         .style(theme::leave)
-        .on_press(msg)
-        .into()
+        .on_press(msg);
+        container(b).id("sair").into()
     };
 
     container(

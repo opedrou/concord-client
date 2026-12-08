@@ -3356,6 +3356,53 @@ mod tests {
         let _ = id;
     }
 
+    /// Na janela mínima com a lista de membros aberta, os 7 botões, a seta da transmissão e o
+    /// de sair cabem no palco: com 46 cada, o "Chamar pessoas" e o "Sair" sumiam espremidos.
+    #[test]
+    fn barra_inteira_cabe_no_palco_da_janela_minima() {
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        call_of(&mut a).share = crate::share::State::Live;
+        assert!(a.config.members_open);
+        main_of(&mut a).members = vec![Member {
+            id: 1,
+            username: "Ana".into(),
+            avatar_url: None,
+        }];
+        let janela = iced::Size::new(860.0, 560.0);
+        let palco_fim = janela.width - 240.0;
+        let mut ui = iced_test::simulator::Simulator::with_size(
+            iced::Settings {
+                fonts: theme::FONTS.map(Into::into).to_vec(),
+                default_font: theme::BODY,
+                ..iced::Settings::default()
+            },
+            janela,
+            a.view(),
+        );
+        let caixa = |ui: &mut iced_test::simulator::Simulator<'_, Msg>, id: &'static str| {
+            ui.find(iced::widget::Id::new(id))
+                .unwrap_or_else(|_| panic!("{id}"))
+                .bounds()
+        };
+        let camera = caixa(&mut ui, "camera");
+        let chamar = caixa(&mut ui, "chamar");
+        let sair = caixa(&mut ui, "sair");
+        assert!(
+            sair.x + sair.width <= palco_fim,
+            "o sair {sair:?} passa do palco, que acaba em {palco_fim}"
+        );
+        assert!(
+            chamar.x + chamar.width <= sair.x,
+            "chamar {chamar:?} cobre o sair"
+        );
+        // Sem lugar, a linha espreme os últimos até largura zero em vez de passar da borda.
+        for b in [camera, chamar, sair] {
+            assert!(b.width >= 30.0, "botão espremido: {b:?}");
+        }
+        let _ = id;
+    }
+
     #[test]
     fn aba_camera_lista_as_cameras_e_os_fundos() {
         let mut a = main_app();
