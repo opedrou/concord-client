@@ -5,7 +5,7 @@ use iced::{Alignment, Element, Length, Padding, Task, border};
 
 use super::people::{self, State};
 use super::sidebar::{USERS, icon, one_line, tipped};
-use super::theme::{self, ACCENT2, BG2, BG3, BORDER, DANGER, FG, FG2, FG3, GREEN};
+use super::theme::{self, accent2, bg2, bg3, edge, fg, fg2, fg3, green, red};
 use super::voice::{self, ActiveCall};
 use super::{Main, Msg as App, avatar};
 use crate::api::Error;
@@ -153,7 +153,7 @@ pub fn view(m: &Main) -> Element<'_, App> {
         container(icon(
             USERS,
             20.0,
-            if m.members_open { ACCENT2 } else { FG2 },
+            if m.members_open { accent2() } else { fg2() },
         ))
         .center(34),
     )
@@ -171,14 +171,14 @@ pub fn view(m: &Main) -> Element<'_, App> {
     let line = container(space())
         .width(1)
         .height(Length::Fill)
-        .style(theme::fill(BORDER));
+        .style(theme::fill(edge()));
 
     if !m.members_open {
         let rail = container(toggle)
             .padding([15, 9])
             .width(RAIL)
             .height(Length::Fill)
-            .style(theme::fill(BG2));
+            .style(theme::fill(bg2()));
         return row![line, rail].into();
     }
 
@@ -189,7 +189,7 @@ pub fn view(m: &Main) -> Element<'_, App> {
             text(format!("Membros — {count}"))
                 .size(14)
                 .font(theme::SEMIBOLD)
-                .color(FG)
+                .color(fg())
                 .width(Length::Fill),
             toggle,
         ]
@@ -205,7 +205,7 @@ pub fn view(m: &Main) -> Element<'_, App> {
     let divider = container(space())
         .width(Length::Fill)
         .height(1)
-        .style(theme::fill(BORDER));
+        .style(theme::fill(edge()));
     let rows = [("Online", online, true), ("Offline", offline, false)]
         .into_iter()
         .filter(|(_, names, _)| !names.is_empty())
@@ -214,7 +214,7 @@ pub fn view(m: &Main) -> Element<'_, App> {
                 text(format!("{title} — {}", names.len()))
                     .size(11)
                     .font(theme::BOLD)
-                    .color(FG3),
+                    .color(fg3()),
             )
             .padding([10, 8]);
             [title.into()]
@@ -228,7 +228,7 @@ pub fn view(m: &Main) -> Element<'_, App> {
     let panel = container(column![header, divider, list])
         .width(WIDTH)
         .height(Length::Fill)
-        .style(theme::fill(BG2));
+        .style(theme::fill(bg2()));
     row![line, panel].into()
 }
 
@@ -262,7 +262,7 @@ pub fn groups(m: &Main) -> (Vec<&str>, Vec<&str>) {
 /// Foto e nome; quem está num canal de voz leva o nome do canal embaixo, com um "Entrar" nele
 /// (menos no canal em que eu já estou). Clicar na linha abre o menu, se ele tem o que oferecer.
 fn member<'a>(m: &'a Main, name: &'a str, online: bool) -> Element<'a, App> {
-    let color = if online { FG2 } else { FG3 };
+    let color = if online { fg2() } else { fg3() };
     let channel = voice_channel(m, name).map(|(slug, label)| {
         let join = m.call.as_ref().is_none_or(|c| c.slug != slug).then(|| {
             button(text("Entrar").size(11.5).font(theme::MEDIUM))
@@ -271,7 +271,7 @@ fn member<'a>(m: &'a Main, name: &'a str, online: bool) -> Element<'a, App> {
                 .on_press(App::JoinChannel(slug.to_owned()))
         });
         row![
-            container(one_line(label, 11.5).color(FG3))
+            container(one_line(label, 11.5).color(fg3()))
                 .width(Length::Fill)
                 .clip(true)
         ]
@@ -309,9 +309,9 @@ fn menu_card<'a>(menu: &'a Menu, offer: &Items, name: &'a str) -> Element<'a, Ap
     };
     let status = match &menu.state {
         State::Idle => None,
-        State::Sending => Some(("Chamando…", FG2)),
-        State::Done(line) => Some((line.as_str(), GREEN)),
-        State::Failed(line) => Some((line.as_str(), DANGER)),
+        State::Sending => Some(("Chamando…", fg2())),
+        State::Done(line) => Some((line.as_str(), green())),
+        State::Failed(line) => Some((line.as_str(), red())),
     };
     let actions = column![]
         .push(offer.call.map(|id| {
@@ -336,8 +336,8 @@ fn menu_card<'a>(menu: &'a Menu, offer: &Items, name: &'a str) -> Element<'a, Ap
         .padding(4)
         .width(Length::Fill)
         .style(|_| container::Style {
-            background: Some(BG3.into()),
-            border: border::rounded(10).color(BORDER).width(1),
+            background: Some(bg3().into()),
+            border: border::rounded(10).color(edge()).width(1),
             ..Default::default()
         });
     container(card)

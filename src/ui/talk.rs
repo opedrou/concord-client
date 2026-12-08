@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length, Task};
 use super::chat::clock;
 use super::sidebar::{CLOSE, icon};
 use super::stage::floating;
-use super::theme::{self, BORDER, FG, FG2, FG3};
+use super::theme::{self, edge, fg, fg2, fg3};
 use super::voice::ActiveCall;
 use super::{Main, Msg as App, avatar};
 use crate::talk::Line;
@@ -138,7 +138,7 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
     if !talk.open {
         return None;
     }
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(App::CloseVolume);
@@ -155,7 +155,7 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
         container(
             text("Ninguém escreveu ainda. As mensagens somem quando a call acaba.")
                 .size(13)
-                .color(FG2),
+                .color(fg2()),
         )
         .height(LIST)
         .into()
@@ -190,7 +190,7 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
         )
         .width(WIDTH)
         .padding(14)
-        .style(floating(BORDER))
+        .style(floating(edge()))
         .into(),
     )
 }
@@ -202,7 +202,7 @@ fn lines<'a>(m: &'a Main, list: &'a [Line]) -> Element<'a, App> {
         let starts = starts_group(list, i);
         let text_line = text(&line.text)
             .size(14)
-            .color(FG)
+            .color(fg())
             .wrapping(Wrapping::WordOrGlyph);
         let face: Element<'a, App> = if starts {
             avatar::view(&line.from, m.avatar(&line.from), 28.0)
@@ -212,8 +212,11 @@ fn lines<'a>(m: &'a Main, list: &'a [Line]) -> Element<'a, App> {
         let main: Element<'a, App> = if starts {
             column![
                 row![
-                    text(&line.from).size(13.5).font(theme::SEMIBOLD).color(FG),
-                    text(clock(line.at)).size(11.5).color(FG3),
+                    text(&line.from)
+                        .size(13.5)
+                        .font(theme::SEMIBOLD)
+                        .color(fg()),
+                    text(clock(line.at)).size(11.5).color(fg3()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

@@ -6,7 +6,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Theme};
 
 use super::sidebar::{CLOSE, icon, mark, tipped};
-use super::theme::{self, BG, DANGER, FG, FG2, FG3, GREEN, IDLE};
+use super::theme::{self, bg, fg, fg2, fg3, green, idle, red};
 use super::voice::Probe;
 use super::{
     Control, ID_SENHA, ID_SERVIDOR, ID_USUARIO, LoginForm, Main, Msg, Offline, ServerForm, Tab,
@@ -17,7 +17,7 @@ use crate::audio::{
     self, GAIN_DEFAULT_DB, GAIN_MAX_DB, GAIN_MIN_DB, MANUAL_DEFAULT_DB, MANUAL_MAX_DB,
     MANUAL_MIN_DB, MicGain, NoiseLevel, Sensitivity,
 };
-use crate::config::{Config, VOLUME_PADRAO};
+use crate::config::{Config, RingStyle, ThemeMode, TileBg, VOLUME_PADRAO};
 use crate::update::Check;
 
 /// Primeira opção das listas de dispositivo: `None` na config.
@@ -32,7 +32,7 @@ pub(super) const EYE: &[u8] = include_bytes!("../../assets/icons/eye.svg");
 pub(super) const EYE_OFF: &[u8] = include_bytes!("../../assets/icons/eye-off.svg");
 
 fn page<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    container(center(content)).style(theme::fill(BG)).into()
+    container(center(content)).style(theme::fill(bg())).into()
 }
 
 fn branded<'a>(card: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
@@ -62,7 +62,7 @@ fn input<'a>(
 }
 
 fn labeled<'a>(label: &'a str, field: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    column![text(label).size(14).color(FG2), field.into()]
+    column![text(label).size(14).color(fg2()), field.into()]
         .spacing(6)
         .into()
 }
@@ -92,13 +92,13 @@ fn link<'a>(label: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
 }
 
 fn error_line<'a>(error: Option<&'a str>) -> Option<Element<'a, Msg>> {
-    error.map(|e| text(e).size(14).color(DANGER).into())
+    error.map(|e| text(e).size(14).color(red()).into())
 }
 
 /// `stuck`: passou do tempo de espera, e dá pra desistir.
 pub fn connecting<'a>(stuck: bool) -> Element<'a, Msg> {
     page(
-        column![mark(76.0), text("Conectando…").size(15).color(FG2)]
+        column![mark(76.0), text("Conectando…").size(15).color(fg2())]
             .push(stuck.then(|| {
                 column![
                     space().height(6),
@@ -137,7 +137,7 @@ pub fn login(f: &LoginForm) -> Element<'_, Msg> {
             .on_input(|s| Msg::Password(Secret(s)))
             .on_submit(Msg::LoginSubmit);
     }
-    let eye = button(container(icon(if f.show { EYE_OFF } else { EYE }, 18.0, FG2)).center(42))
+    let eye = button(container(icon(if f.show { EYE_OFF } else { EYE }, 18.0, fg2())).center(42))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::ShowPassword);
@@ -160,7 +160,7 @@ pub fn login(f: &LoginForm) -> Element<'_, Msg> {
             .push(
                 text(&f.server)
                     .size(12.5)
-                    .color(FG2)
+                    .color(fg2())
                     .center()
                     .width(Length::Fill),
             )
@@ -178,10 +178,10 @@ pub fn offline(o: &Offline) -> Element<'_, Msg> {
             text("Sem conexão").size(20).font(theme::SEMIBOLD),
             text(format!("Não foi possível falar com {}.", o.server))
                 .size(14)
-                .color(FG2),
+                .color(fg2()),
             text(format!("Tentando de novo em {} s…", o.wait.left))
                 .size(13)
-                .color(FG3),
+                .color(fg3()),
             primary("Tentar de novo", Some(Msg::Retry)),
             link("Trocar servidor", Some(Msg::ChangeServer)),
         ]
@@ -210,7 +210,7 @@ fn voice_card<'a>(m: &'a Main, c: &'a Channel, who: &[&'a Participant]) -> Eleme
     );
     let more = who.len().saturating_sub(FACES);
     let faces = faces
-        .push((more > 0).then(|| text(format!("+{more}")).size(13).color(FG2)))
+        .push((more > 0).then(|| text(format!("+{more}")).size(13).color(fg2())))
         .spacing(5)
         .align_y(Alignment::Center);
     container(
@@ -231,13 +231,13 @@ fn voice_card<'a>(m: &'a Main, c: &'a Channel, who: &[&'a Participant]) -> Eleme
 
 pub fn home<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let live = live_voice(m);
-    let dismiss = button(container(icon(CLOSE, 14.0, FG2)).center(24))
+    let dismiss = button(container(icon(CLOSE, 14.0, fg2())).center(24))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::DismissNotice);
     let notice = m.notice.as_deref().map(|n| {
         row![
-            text(n).size(14).color(IDLE),
+            text(n).size(14).color(idle()),
             tipped(dismiss.into(), "Dispensar")
         ]
         .spacing(8)
@@ -269,11 +269,14 @@ pub fn home<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let body: Element<'a, Msg> = if live.is_empty() {
         text("Escolha um canal pra começar.")
             .size(16)
-            .color(FG2)
+            .color(fg2())
             .into()
     } else {
         column![
-            text("Na call agora").size(13).font(theme::BOLD).color(FG3),
+            text("Na call agora")
+                .size(13)
+                .font(theme::BOLD)
+                .color(fg3()),
             Column::with_children(live.iter().map(|(c, who)| voice_card(m, c, who))).spacing(10),
         ]
         .spacing(10)
@@ -314,6 +317,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
             item("Voz", Tab::Voice),
             item("Câmera", Tab::Camera),
             item("Notificações", Tab::Notifications),
+            item("Aparência", Tab::Appearance),
             item("Soundboard", Tab::Soundboard),
             item("Sobre", Tab::About)
         ]
@@ -330,12 +334,13 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         Tab::Profile => super::profile::panel(m),
         Tab::Voice => voice_panel(m, config),
         Tab::Notifications => notifications_panel(config),
+        Tab::Appearance => appearance_panel(config),
         Tab::Soundboard => super::board::library_panel(m),
         Tab::About => about_panel(m),
         Tab::Admin => super::admin::panel(m),
         Tab::Camera => camera_panel(m, config),
     };
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(32))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(32))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::CloseSettings);
@@ -354,7 +359,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         container(space())
             .width(1)
             .height(Length::Fill)
-            .style(theme::fill(theme::BORDER)),
+            .style(theme::fill(theme::edge())),
         body
     ])
     .width(680)
@@ -382,8 +387,8 @@ pub fn news<'a>() -> Element<'a, Msg> {
     let items = items.iter().fold(column![].spacing(12), |list, item| {
         list.push(
             row![
-                text("•").size(14).color(FG2),
-                text(*item).size(14).color(FG)
+                text("•").size(14).color(fg2()),
+                text(*item).size(14).color(fg())
             ]
             .spacing(10),
         )
@@ -449,7 +454,7 @@ fn confirmed<'a>(
         ""
     };
     row![
-        text(format!("{question}{call}")).size(14).color(FG2),
+        text(format!("{question}{call}")).size(14).color(fg2()),
         action(yes, msg, style),
         action("Cancelar", Msg::Confirm(false), theme::ghost),
     ]
@@ -461,7 +466,7 @@ fn confirmed<'a>(
 fn server_panel(m: &Main) -> Element<'_, Msg> {
     column![
         title("Servidor"),
-        labeled("Endereço", text(&m.server).size(15).color(FG)),
+        labeled("Endereço", text(&m.server).size(15).color(fg())),
         confirmed(
             m,
             ("Trocar servidor", "Trocar de servidor?", "Trocar"),
@@ -478,12 +483,12 @@ fn account_panel(m: &Main) -> Element<'_, Msg> {
     let identity = column![text(name).size(16).font(theme::SEMIBOLD)].push(
         m.user
             .is_admin
-            .then(|| text("Administrador").size(13).color(FG2)),
+            .then(|| text("Administrador").size(13).color(fg2())),
     );
     let vault_warning = (!m.vault_ok).then(|| {
         text("O cofre do sistema não está disponível. Você vai precisar entrar de novo ao reabrir.")
             .size(13)
-            .color(IDLE)
+            .color(idle())
     });
     Column::new()
         .push(title("Conta"))
@@ -574,7 +579,7 @@ fn value_line<'a>(
         .style(theme::ghost)
         .on_press_maybe((!at_default).then_some(Msg::Restore(control)));
     Row::new()
-        .push(help.map(|h| text(h).size(13).color(FG2)))
+        .push(help.map(|h| text(h).size(13).color(fg2())))
         .push(space::horizontal())
         .push(text(value).size(13).font(theme::MEDIUM))
         .push(reset)
@@ -615,7 +620,7 @@ fn camera_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
         labeled("Fundo", background),
         text("Liga na call, pelo botão da barra ou com Ctrl+Shift+V. O fundo troca com a câmera ligada.")
             .size(13)
-            .color(FG2),
+            .color(fg2()),
     ]
     .spacing(14)
     .into()
@@ -649,7 +654,7 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
                 .text_size(14.4),
             text("Use fone pra não dar microfonia. Sua voz volta meio segundo depois.")
                 .size(13)
-                .color(FG2),
+                .color(fg2()),
         ]
         .spacing(8)
     });
@@ -754,25 +759,28 @@ fn sensitivity<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let body: Element<'a, Msg> = if failed {
         text("Não foi possível abrir o microfone.")
             .size(13)
-            .color(DANGER)
+            .color(red())
             .into()
     } else {
         let level = fraction(m.level);
         match config.sensitivity {
             Sensitivity::Auto => {
-                let color = if m.open { GREEN } else { FG3 };
+                let color = if m.open { green() } else { fg3() };
                 column![
                     meter_bar(&[(color, level)]),
                     text("O Concord detecta quando você está falando.")
                         .size(13)
-                        .color(FG2),
+                        .color(fg2()),
                 ]
                 .spacing(2)
                 .into()
             }
             Sensitivity::Manual(db) => {
                 let limit = fraction(db);
-                let bar = meter_bar(&[(IDLE, level.min(limit)), (GREEN, (level - limit).max(0.0))]);
+                let bar = meter_bar(&[
+                    (idle(), level.min(limit)),
+                    (green(), (level - limit).max(0.0)),
+                ]);
                 let marker = slider(MANUAL_MIN_DB..=MANUAL_MAX_DB, db, Msg::Threshold)
                     .step(1.0f32)
                     .on_release(Msg::VolumeDone)
@@ -805,7 +813,7 @@ fn mic_gain(config: &Config) -> Element<'_, Msg> {
     let body: Element<'_, Msg> = match config.mic_gain {
         MicGain::Auto => text("O Concord nivela sua voz sozinho.")
             .size(13)
-            .color(FG2)
+            .color(fg2())
             .into(),
         MicGain::Manual(db) => column![
             slider(GAIN_MIN_DB..=GAIN_MAX_DB, db, Msg::Gain)
@@ -833,7 +841,7 @@ fn notifications_panel(config: &Config) -> Element<'_, Msg> {
                 .on_toggle(msg)
                 .size(20)
                 .text_size(14.4),
-            text(help).size(13).color(FG2),
+            text(help).size(13).color(fg2()),
         ]
         .spacing(8)
     };
@@ -856,17 +864,85 @@ fn notifications_panel(config: &Config) -> Element<'_, Msg> {
     .into()
 }
 
+/// Opção de uma lista da aba Aparência: o texto que aparece e o valor que ela guarda.
+#[derive(Clone, Copy, PartialEq)]
+struct Choice<T>(T, &'static str);
+
+impl<T> std::fmt::Display for Choice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+fn appearance_panel(config: &Config) -> Element<'_, Msg> {
+    fn list<'a, T: Copy + PartialEq + 'a>(
+        options: [Choice<T>; 2],
+        current: T,
+        msg: fn(T) -> Msg,
+    ) -> Element<'a, Msg> {
+        let selected = options.iter().copied().find(|c| c.0 == current);
+        pick_list(options, selected, move |c| msg(c.0))
+            .width(Length::Fill)
+            .padding([9, 12])
+            .text_size(14.4)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu)
+            .into()
+    }
+    column![
+        title("Aparência"),
+        labeled(
+            "Tema",
+            list(
+                [
+                    Choice(ThemeMode::Dark, "Escuro"),
+                    Choice(ThemeMode::Light, "Claro")
+                ],
+                config.theme,
+                Msg::SetTheme
+            )
+        ),
+        labeled(
+            "Borda de quem está falando",
+            list(
+                [
+                    Choice(RingStyle::Continuous, "Contínua"),
+                    Choice(RingStyle::Cut, "Recortada")
+                ],
+                config.ring,
+                Msg::SetRing
+            )
+        ),
+        labeled(
+            "Fundo dos tiles sem câmera",
+            list(
+                [
+                    Choice(TileBg::Flat, "Cor chapada"),
+                    Choice(TileBg::Gradient, "Degradê")
+                ],
+                config.tile_bg,
+                Msg::SetTileBg
+            )
+        ),
+        text("O degradê escurece o topo do tile.")
+            .size(13)
+            .color(fg2()),
+    ]
+    .spacing(14)
+    .into()
+}
+
 fn about_panel(m: &Main) -> Element<'_, Msg> {
     let status = m.check.as_ref().map(|check| {
         let (line, color) = match check {
-            Check::Searching | Check::Busy => ("Procurando…".to_owned(), FG2),
-            Check::Latest => ("Esta já é a versão mais nova.".to_owned(), FG2),
-            Check::Downloading(v) => (format!("Baixando a versão {v}…"), FG2),
+            Check::Searching | Check::Busy => ("Procurando…".to_owned(), fg2()),
+            Check::Latest => ("Esta já é a versão mais nova.".to_owned(), fg2()),
+            Check::Downloading(v) => (format!("Baixando a versão {v}…"), fg2()),
             Check::Ready(v) => (
                 format!("Versão {v} pronta. Clique na seta verde pra reiniciar."),
-                GREEN,
+                green(),
             ),
-            Check::Failed(e) => (e.clone(), DANGER),
+            Check::Failed(e) => (e.clone(), red()),
         };
         text(line).size(13).color(color)
     });
@@ -874,7 +950,9 @@ fn about_panel(m: &Main) -> Element<'_, Msg> {
     column![
         title("Sobre"),
         text(concat!("Concord ", env!("CARGO_PKG_VERSION"))).size(15),
-        text("Cliente desktop nativo, em Rust.").size(14).color(FG2),
+        text("Cliente desktop nativo, em Rust.")
+            .size(14)
+            .color(fg2()),
         column![action("Procurar atualização", search, theme::outline)]
             .push(status)
             .spacing(8),

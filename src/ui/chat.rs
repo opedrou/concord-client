@@ -24,12 +24,11 @@ use iced::{
 };
 
 use super::sidebar::{CLOSE, HASH, icon, tipped};
-use super::theme::{
-    self, ACCENT2, BG, BG2, BORDER, BORDER2, DANGER, DANGER_SOFT, FG, FG2, FG3, HOVER, IDLE,
-};
+use super::theme::{self, accent2, bg, bg2, edge, edge2, fg, fg2, fg3, idle, red, red_soft, wash};
 use super::{Main, Msg as App, avatar};
 use crate::api::{Attachment, Channel, Client, Error, Kind, Member, Message, Page, Uploaded, User};
 use crate::chat::{self as logic, Live, Timeline, Window};
+use crate::config::ThemeMode;
 
 const CLIP: &[u8] = include_bytes!("../../assets/icons/paperclip.svg");
 const TRASH: &[u8] = include_bytes!("../../assets/icons/trash.svg");
@@ -48,13 +47,23 @@ const IMAGEM: (f32, f32) = (400.0, 300.0);
 const TEXTO: f32 = 14.8;
 /// Largura da lista do `@`.
 const MENU: f32 = 280.0;
-/// Seleção bem visível no fundo escuro: o `SOFT` do tema some aqui.
+/// Seleção bem visível no fundo escuro: o `soft()` do tema some aqui.
 /// Sugestões do `@` na lista, e o maior começo de nome que ainda procura.
 const SUGESTOES: usize = 6;
 const MAX_PREFIXO: usize = 32;
-const SELECAO: Color = Color::from_rgba8(157, 78, 221, 0.45);
+fn selecao() -> Color {
+    Color {
+        a: 0.45,
+        ..theme::accent()
+    }
+}
 /// Fundo da pílula da menção, atrás do `@nome`.
-const PILULA: Color = Color::from_rgba8(157, 78, 221, 0.32);
+fn pilula() -> Color {
+    Color {
+        a: 0.32,
+        ..theme::accent()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -742,16 +751,16 @@ fn to_bottom() -> Task<App> {
 
 pub fn view<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
     let channel = chat.channel;
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(30))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(30))
         .padding(0)
         .style(theme::ghost)
         .on_press(App::Chat(channel, Msg::Close));
     let lost = chat
         .lost
-        .then(|| text("Reconectando…").size(12.5).color(IDLE));
+        .then(|| text("Reconectando…").size(12.5).color(idle()));
     let header = container(
         row![
-            icon(HASH, 18.0, FG3),
+            icon(HASH, 18.0, fg3()),
             text(&chat.name).size(16.5).font(theme::SEMIBOLD),
             space().width(Length::Fill),
         ]
@@ -764,7 +773,7 @@ pub fn view<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
     .width(Length::Fill);
 
     let empty = |label| -> Element<'a, App> {
-        container(text(label).size(14).color(FG2))
+        container(text(label).size(14).color(fg2()))
             .center(Length::Fill)
             .into()
     };
@@ -777,7 +786,7 @@ pub fn view<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
                     .style(theme::outline)
                     .on_press(App::Chat(channel, Msg::Retry));
                 container(
-                    column![text(error).size(14).color(FG2), retry]
+                    column![text(error).size(14).color(fg2()), retry]
                         .spacing(12)
                         .align_x(Alignment::Center),
                 )
@@ -792,11 +801,11 @@ pub fn view<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
     let divider = container(space())
         .width(Length::Fill)
         .height(1)
-        .style(theme::fill(BORDER));
+        .style(theme::fill(edge()));
     container(column![header, divider, body, composer(m, chat)])
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::fill(BG))
+        .style(theme::fill(bg()))
         .into()
 }
 
@@ -847,7 +856,7 @@ fn list<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
     // na árvore, e trocar a lista de lugar a mandaria pro fim.
     let new: Element<'a, App> = if chat.unread {
         let label = row![
-            icon(ARROW_DOWN, 14.0, FG),
+            icon(ARROW_DOWN, 14.0, fg()),
             text("Novas mensagens").size(13.5).font(theme::SEMIBOLD),
         ]
         .spacing(6)
@@ -913,7 +922,7 @@ fn message_row<'a>(
     } else if hovered {
         text(clock(message.created_at))
             .size(10.5)
-            .color(FG3)
+            .color(fg3())
             .center()
             .width(ROSTO)
             .into()
@@ -922,8 +931,8 @@ fn message_row<'a>(
     };
     let main: Element<'a, App> = if starts {
         let meta = row![
-            text(name).size(15).font(theme::SEMIBOLD).color(FG),
-            text(when(message.created_at)).size(11.5).color(FG3),
+            text(name).size(15).font(theme::SEMIBOLD).color(fg()),
+            text(when(message.created_at)).size(11.5).color(fg3()),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -942,7 +951,7 @@ fn message_row<'a>(
         .padding(if starts { [5, 8] } else { [1, 8] })
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: hovered.then_some(Background::Color(HOVER)),
+            background: hovered.then_some(Background::Color(wash())),
             border: border::rounded(9),
             ..Default::default()
         });
@@ -990,7 +999,7 @@ fn short(text: &str) -> bool {
 /// Cor do `@nome` no editor.
 fn purple(_: &(), _: &Theme) -> iced::advanced::text::highlighter::Format<iced::Font> {
     iced::advanced::text::highlighter::Format {
-        color: Some(ACCENT2),
+        color: Some(accent2()),
         font: None,
     }
 }
@@ -999,7 +1008,7 @@ fn purple(_: &(), _: &Theme) -> iced::advanced::text::highlighter::Format<iced::
 /// fundo ou o sublinhado que o `Format` do editor não faz.
 /// Fundo roxo da menção, na mensagem e no campo.
 fn pill(s: Span<'_, (), iced::Font>) -> Span<'_, (), iced::Font> {
-    s.background(Background::Color(PILULA))
+    s.background(Background::Color(pilula()))
         .border(border::rounded(4))
 }
 
@@ -1106,14 +1115,14 @@ fn delete_actions<'a>(channel: i64, id: i64, confirming: bool) -> Element<'a, Ap
             .on_press(App::Chat(channel, msg))
     };
     if !confirming {
-        let trash = button(container(icon(TRASH, 16.0, FG3)).center(26))
+        let trash = button(container(icon(TRASH, 16.0, fg3())).center(26))
             .padding(0)
             .style(delete_style)
             .on_press(App::Chat(channel, Msg::AskDelete(id)));
         return tipped(trash.into(), "Apagar mensagem");
     }
     row![
-        text("Apagar a mensagem?").size(12.5).color(FG2),
+        text("Apagar a mensagem?").size(12.5).color(fg2()),
         small("Apagar", theme::danger, Msg::Delete(id)),
         small("Cancelar", theme::ghost, Msg::CancelDelete),
     ]
@@ -1125,8 +1134,8 @@ fn delete_actions<'a>(channel: i64, id: i64, confirming: bool) -> Element<'a, Ap
 fn delete_style(_: &Theme, status: button::Status) -> button::Style {
     let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: hot.then_some(Background::Color(DANGER_SOFT)),
-        text_color: if hot { DANGER } else { FG3 },
+        background: hot.then_some(Background::Color(red_soft())),
+        text_color: if hot { red() } else { fg3() },
         border: border::rounded(8),
         ..Default::default()
     }
@@ -1151,7 +1160,7 @@ fn attachment_view<'a>(chat: &'a Chat, id: i64, attachment: &'a Attachment) -> E
                 .into();
         }
         Some(Picture::Loading) => {
-            return container(text("Carregando imagem…").size(13).color(FG3))
+            return container(text("Carregando imagem…").size(13).color(fg3()))
                 .center_x(240)
                 .center_y(150)
                 .style(chip)
@@ -1169,10 +1178,10 @@ fn attachment_view<'a>(chat: &'a Chat, id: i64, attachment: &'a Attachment) -> E
         text(&attachment.name)
             .size(14)
             .font(theme::MEDIUM)
-            .color(FG),
+            .color(fg()),
         text(format!("{kind} · {}", size(attachment.size())))
             .size(12)
-            .color(FG3),
+            .color(fg3()),
     ]
     .spacing(2);
     let action = button(text(if opening { "Abrindo…" } else { "Abrir" }).size(13.5))
@@ -1216,10 +1225,11 @@ fn composer<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
     let typed = !chat.draft.text().trim().is_empty();
     let ready = !chat.sending && (idle || attached) && (typed || attached);
     let enabled = idle && !chat.sending;
-    let attach = button(container(icon(CLIP, 20.0, if enabled { FG2 } else { FG3 })).center(34))
-        .padding(0)
-        .style(theme::ghost)
-        .on_press_maybe(enabled.then_some(App::Chat(channel, Msg::Attach)));
+    let attach =
+        button(container(icon(CLIP, 20.0, if enabled { fg2() } else { fg3() })).center(34))
+            .padding(0)
+            .style(theme::ghost)
+            .on_press_maybe(enabled.then_some(App::Chat(channel, Msg::Attach)));
     let attach = tipped(attach.into(), "Anexar arquivo");
     let send = button(
         text(if chat.sending {
@@ -1245,9 +1255,9 @@ fn composer<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
         left: 6.0,
     })
     .style(|_| container::Style {
-        background: Some(BG2.into()),
+        background: Some(bg2().into()),
         border: Border {
-            color: BORDER2,
+            color: edge2(),
             width: 1.0,
             radius: 14.0.into(),
         },
@@ -1259,10 +1269,10 @@ fn composer<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
         .error
         .as_deref()
         .filter(|_| !in_body)
-        .map(|e| text(e).size(13.5).color(DANGER));
+        .map(|e| text(e).size(13.5).color(red()));
     let upload: Option<Element<'_, App>> = match &chat.upload {
         Upload::Idle => None,
-        Upload::Picking => Some(text("Escolhendo o arquivo…").size(13).color(FG2).into()),
+        Upload::Picking => Some(text("Escolhendo o arquivo…").size(13).color(fg2()).into()),
         Upload::Sending { name, sent, total } => {
             let done = if *total == 0 {
                 0.0
@@ -1272,7 +1282,7 @@ fn composer<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
             let label = format!("Enviando {name}… {:.0}%", done * 100.0);
             Some(
                 row![
-                    text(label).size(13).color(FG2),
+                    text(label).size(13).color(fg2()),
                     progress_bar(0.0..=1.0, done).girth(6).length(Length::Fill),
                 ]
                 .spacing(12)
@@ -1281,14 +1291,14 @@ fn composer<'a>(m: &'a Main, chat: &'a Chat) -> Element<'a, App> {
             )
         }
         Upload::Ready(uploaded) => {
-            let remove = button(container(icon(CLOSE, 12.0, FG2)).center(22))
+            let remove = button(container(icon(CLOSE, 12.0, fg2())).center(22))
                 .padding(0)
                 .style(theme::ghost)
                 .on_press(App::Chat(channel, Msg::Unattach));
             let label = format!("{} · {}", uploaded.name, size(uploaded.size));
             Some(
                 container(
-                    row![text(label).size(13).color(FG), remove]
+                    row![text(label).size(13).color(fg()), remove]
                         .spacing(6)
                         .align_y(Alignment::Center),
                 )
@@ -1353,9 +1363,9 @@ fn mention_list<'a>(m: &'a Main, chat: &Chat, names: &[&'a str]) -> Element<'a, 
         .padding(4)
         .width(MENU)
         .style(|_| container::Style {
-            background: Some(BG2.into()),
+            background: Some(bg2().into()),
             border: Border {
-                color: BORDER2,
+                color: edge2(),
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -1451,17 +1461,21 @@ fn read_only(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style {
         background: Background::Color(Color::TRANSPARENT),
         border: Border::default(),
-        placeholder: FG3,
-        value: Color::from_rgb8(0xe8, 0xe8, 0xea),
-        selection: SELECAO,
+        placeholder: fg3(),
+        value: if theme::mode() == ThemeMode::Dark {
+            Color::from_rgb8(0xe8, 0xe8, 0xea)
+        } else {
+            fg()
+        },
+        selection: selecao(),
     }
 }
 
 fn chip(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(BG2.into()),
+        background: Some(bg2().into()),
         border: Border {
-            color: BORDER,
+            color: edge(),
             width: 1.0,
             radius: 10.0.into(),
         },

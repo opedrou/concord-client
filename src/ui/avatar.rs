@@ -83,7 +83,7 @@ pub fn faded<'a>(
         border: border::rounded(size / 2.0),
         text_color: Some(Color {
             a: alpha,
-            ..theme::FG
+            ..theme::ON_COLOR
         }),
         ..Default::default()
     })
@@ -92,7 +92,11 @@ pub fn faded<'a>(
 
 /// Anel verde de quem está falando. Apagado, continua ocupando os 2 px, pra nada pular.
 pub fn ringed<'a>(inner: Element<'a, Msg>, size: f32, on: bool) -> Element<'a, Msg> {
-    let color = if on { theme::GREEN } else { Color::TRANSPARENT };
+    let color = if on {
+        theme::green()
+    } else {
+        Color::TRANSPARENT
+    };
     container(inner)
         .padding(2)
         .style(move |_| container::Style {
@@ -140,10 +144,10 @@ fn dominant(img: &::image::RgbaImage) -> Color {
         bin.1[3] += 1;
     }
     let Some((_, [r, g, b, n])) = bins.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)) else {
-        return theme::BG2;
+        return theme::bg2();
     };
     if n == 0 {
-        return theme::BG2;
+        return theme::bg2();
     }
     Color::from_rgb8((r / n) as u8, (g / n) as u8, (b / n) as u8)
 }

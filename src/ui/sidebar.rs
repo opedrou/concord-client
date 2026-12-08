@@ -6,7 +6,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding, border, mouse};
 
-use super::theme::{self, ACCENT, ACCENT2, BG2, BG3, BORDER, DANGER, FG, FG2, FG3, GREEN, IDLE};
+use super::theme::{self, accent, accent2, bg2, bg3, edge, fg, fg2, fg3, green, idle, red};
 use super::voice::{ActiveCall, Status};
 use super::{FALHAS_ATE_AVISAR, Main, Msg, Tab, avatar, chat, stage, voice};
 use crate::api::{self, Channel, ChannelKind};
@@ -46,7 +46,10 @@ pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> Element<'a, Ms
 }
 
 pub fn live_badge<'a>() -> Element<'a, Msg> {
-    let label = text("LIVE").size(9).font(theme::BOLD).color(FG);
+    let label = text("LIVE")
+        .size(9)
+        .font(theme::BOLD)
+        .color(theme::ON_COLOR);
     container(label)
         .padding([1, 5])
         .style(theme::live_badge)
@@ -68,7 +71,7 @@ pub fn view<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
         } else {
             format!("Versão {version} baixada. Clique pra reiniciar agora.")
         };
-        let arrow = button(container(icon(DOWNLOAD, 18.0, GREEN)).center(28))
+        let arrow = button(container(icon(DOWNLOAD, 18.0, green())).center(28))
             .padding(0)
             .style(theme::ghost)
             .on_press(Msg::RestartForUpdate);
@@ -152,7 +155,7 @@ pub fn view<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     container(body)
         .width(config.sidebar_width)
         .height(Length::Fill)
-        .style(theme::fill(BG2))
+        .style(theme::fill(bg2()))
         .into()
 }
 
@@ -160,7 +163,7 @@ fn divider<'a>() -> Element<'a, Msg> {
     container(space())
         .width(Length::Fill)
         .height(1)
-        .style(theme::fill(BORDER))
+        .style(theme::fill(edge()))
         .into()
 }
 
@@ -169,7 +172,7 @@ pub fn resize_handle<'a>() -> Element<'a, Msg> {
     let line = container(space())
         .width(1)
         .height(Length::Fill)
-        .style(theme::fill(BORDER));
+        .style(theme::fill(edge()));
     mouse_area(container(line).width(5).height(Length::Fill))
         .on_press(Msg::DragStart)
         .interaction(mouse::Interaction::ResizingHorizontally)
@@ -185,7 +188,7 @@ fn section<'a>(title: &'a str, rows: impl Iterator<Item = Element<'a, Msg>>) -> 
         text(title.to_uppercase())
             .size(11)
             .font(theme::BOLD)
-            .color(FG3),
+            .color(fg3()),
     )
     .padding(Padding {
         top: 14.0,
@@ -208,9 +211,9 @@ fn channel_row<'a>(
 ) -> Element<'a, Msg> {
     let active = go.as_ref().is_some_and(|(_, active)| *active);
     let icon_color = if active {
-        ACCENT2
+        accent2()
     } else {
-        Color { a: 0.55, ..FG2 }
+        Color { a: 0.55, ..fg2() }
     };
     let label = one_line(name, 14.4).font(theme::MEDIUM);
     let line = row![icon(glyph, 18.0, icon_color), label]
@@ -227,7 +230,7 @@ fn channel_row<'a>(
         None => container(line.height(Length::Shrink))
             .padding([8, 9])
             .width(Length::Fill)
-            .style(|_| container::Style::default().color(FG2))
+            .style(|_| container::Style::default().color(fg2()))
             .into(),
     };
     // Seção (8 + 8), botão (9 + 9), ícone (18) e o espaço até o nome (9), mais a pílula.
@@ -253,10 +256,10 @@ fn mention_pill<'a>(count: u32) -> Element<'a, Msg> {
     } else {
         count.to_string()
     };
-    container(text(label).size(11).font(theme::BOLD).color(FG))
+    container(text(label).size(11).font(theme::BOLD).color(fg()))
         .padding([1, 6])
         .style(|_| container::Style {
-            background: Some(ACCENT.into()),
+            background: Some(accent().into()),
             border: border::rounded(9),
             ..Default::default()
         })
@@ -295,13 +298,13 @@ fn occupant<'a>(
     let (muted, camera, screen_share) = badges;
     let badges = row![]
         .push(screen_share.then(live_badge))
-        .push(camera.then(|| icon(VIDEO, 14.0, FG2)))
-        .push(muted.then(|| icon(MIC_OFF, 14.0, DANGER)))
+        .push(camera.then(|| icon(VIDEO, 14.0, fg2())))
+        .push(muted.then(|| icon(MIC_OFF, 14.0, red())))
         .spacing(4)
         .align_y(Alignment::Center);
     let line = row![
         avatar::ringed(avatar::view(name, m.avatar(name), 24.0), 24.0, speaking),
-        container(one_line(name, 13.6).color(FG2))
+        container(one_line(name, 13.6).color(fg2()))
             .width(Length::Fill)
             .clip(true),
         badges,
@@ -320,7 +323,7 @@ fn occupant<'a>(
             container(stage::mute_button(name, silenced))
                 .id(format!("mudo-{name}"))
                 .style(|_| container::Style {
-                    background: Some(BG3.into()),
+                    background: Some(bg3().into()),
                     border: border::rounded(9),
                     ..Default::default()
                 }),
@@ -352,13 +355,13 @@ fn occupant<'a>(
 fn footer<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let name = m.user.username.as_str();
     let offline = m.failures >= FALHAS_ATE_AVISAR;
-    let dot_color = if offline { IDLE } else { GREEN };
+    let dot_color = if offline { idle() } else { green() };
     let dot = container(space())
         .width(10)
         .height(10)
         .style(move |_| container::Style {
             background: Some(dot_color.into()),
-            border: border::rounded(5).color(BG3).width(2),
+            border: border::rounded(5).color(bg3()).width(2),
             ..Default::default()
         });
     let face = stack![
@@ -373,10 +376,10 @@ fn footer<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
         row![
             face,
             column![
-                container(one_line(name, 13.6).font(theme::SEMIBOLD).color(FG)).clip(true),
+                container(one_line(name, 13.6).font(theme::SEMIBOLD).color(fg())).clip(true),
                 text(if offline { "Sem conexão" } else { "Online" })
                     .size(11.5)
-                    .color(FG2),
+                    .color(fg2()),
             ]
             .width(Length::Fill),
         ]
@@ -435,7 +438,7 @@ fn footer<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     };
     container(body)
         .width(Length::Fill)
-        .style(theme::fill(BG3))
+        .style(theme::fill(bg3()))
         .into()
 }
 
@@ -443,9 +446,9 @@ fn footer<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
 /// barra da call some, e este é o jeito de sair sem voltar ao palco.
 fn call_block<'a>(m: &'a Main, call: &'a ActiveCall, width: f32) -> Element<'a, Msg> {
     let (state, color) = match call.status {
-        Status::Connected => ("Conectado", GREEN),
-        Status::Connecting => ("Conectando…", IDLE),
-        Status::Reconnecting(_) => ("Reconectando…", IDLE),
+        Status::Connected => ("Conectado", green()),
+        Status::Connecting => ("Conectando…", idle()),
+        Status::Reconnecting(_) => ("Reconectando…", idle()),
     };
     let channel = m
         .channels
@@ -457,12 +460,12 @@ fn call_block<'a>(m: &'a Main, call: &'a ActiveCall, width: f32) -> Element<'a, 
         space().width(Length::Fill),
         text(clock(call.since.elapsed().as_secs()))
             .size(12)
-            .color(FG2),
+            .color(fg2()),
     ]
     .spacing(6);
     let name = row![
-        icon(SPEAKER, 14.0, FG2),
-        one_line(channel, 13.6).font(theme::MEDIUM).color(FG)
+        icon(SPEAKER, 14.0, fg2()),
+        one_line(channel, 13.6).font(theme::MEDIUM).color(fg())
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -477,7 +480,7 @@ fn call_block<'a>(m: &'a Main, call: &'a ActiveCall, width: f32) -> Element<'a, 
     } else {
         info.into()
     };
-    let leave = button(container(icon(PHONE_OFF, 16.0, DANGER)).center(32))
+    let leave = button(container(icon(PHONE_OFF, 16.0, red())).center(32))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::Leave);
@@ -502,7 +505,7 @@ fn clock(secs: u64) -> String {
 }
 
 fn icon_button<'a>(glyph: &'static [u8], danger: bool, msg: Msg, tip: &'a str) -> Element<'a, Msg> {
-    let color = if danger { DANGER } else { FG2 };
+    let color = if danger { red() } else { fg2() };
     let target = button(container(icon(glyph, 16.0, color)).center(32))
         .padding(0)
         .style(theme::ghost)
@@ -514,7 +517,7 @@ pub fn tipped<'a>(
     target: Element<'a, Msg>,
     tip: impl iced::widget::text::IntoFragment<'a>,
 ) -> Element<'a, Msg> {
-    let bubble = container(text(tip).size(12).color(FG))
+    let bubble = container(text(tip).size(12).color(fg()))
         .padding([4, 8])
         .style(theme::tooltip);
     tooltip(target, bubble, tooltip::Position::Top).into()

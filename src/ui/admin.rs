@@ -4,7 +4,7 @@
 use iced::widget::{Column, Row, button, column, text, text_input, toggler};
 use iced::{Alignment, Element, Length, Task, Theme};
 
-use super::theme::{self, DANGER, FG, FG2, GREEN};
+use super::theme::{self, fg, fg2, green, red};
 use super::{Main, Msg as App};
 use crate::api::{AdminUser, Channel, ChannelKind, WebhookState};
 
@@ -368,11 +368,11 @@ fn heading(label: &str) -> Element<'_, App> {
 }
 
 fn hint(label: &str) -> Element<'_, App> {
-    text(label).size(13).color(FG2).into()
+    text(label).size(13).color(fg2()).into()
 }
 
 fn error(e: &Option<String>) -> Option<Element<'_, App>> {
-    e.as_deref().map(|e| text(e).size(13).color(DANGER).into())
+    e.as_deref().map(|e| text(e).size(13).color(red()).into())
 }
 
 fn input<'a>(placeholder: &str, value: &str, field: Field, secure: bool) -> Element<'a, App> {
@@ -396,7 +396,7 @@ fn actions<'a>(items: Vec<Element<'a, App>>) -> Element<'a, App> {
 }
 
 fn badge(label: &str) -> Element<'_, App> {
-    text(label).size(12).color(GREEN).into()
+    text(label).size(12).color(green()).into()
 }
 
 fn users_section<'a>(m: &'a Main) -> Element<'a, App> {
@@ -421,7 +421,7 @@ fn users_section<'a>(m: &'a Main) -> Element<'a, App> {
     let list: Element<'a, App> = match &s.users {
         None => hint("Carregando usuários…"),
         Some(Err(e)) => column![
-            text(e).size(14).color(DANGER),
+            text(e).size(14).color(red()),
             small("Tentar de novo", theme::outline, Msg::Load)
         ]
         .spacing(8)
@@ -446,14 +446,14 @@ fn user_row<'a>(m: &'a Main, u: &'a AdminUser) -> Element<'a, App> {
     let s = &m.admin;
     let me = u.id == m.user.id;
     let mut name = Row::new()
-        .push(text(&u.username).size(14).color(FG))
+        .push(text(&u.username).size(14).color(fg()))
         .spacing(8)
         .align_y(Alignment::Center);
     if u.is_admin {
         name = name.push(badge("admin"));
     }
     if me {
-        name = name.push(text("você").size(12).color(FG2));
+        name = name.push(text("você").size(12).color(fg2()));
     }
     // A própria conta não se rebaixa, não troca a senha por aqui nem se remove, como no site.
     if me {
@@ -473,7 +473,7 @@ fn user_row<'a>(m: &'a Main, u: &'a AdminUser) -> Element<'a, App> {
             Some(Edit::Delete(Target::User(id))) if *id == u.id => actions(vec![
                 text(format!("Remover {}?", u.username))
                     .size(13)
-                    .color(FG2)
+                    .color(fg2())
                     .into(),
                 small("Remover", theme::danger, Msg::Confirm),
                 small("Cancelar", theme::ghost, Msg::Cancel),
@@ -526,8 +526,8 @@ fn channels_section<'a>(m: &'a Main) -> Element<'a, App> {
                 _ => "voz",
             };
             let head = Row::new()
-                .push(text(&c.name).size(14).color(FG))
-                .push(text(label).size(12).color(FG2))
+                .push(text(&c.name).size(14).color(fg()))
+                .push(text(label).size(12).color(fg2()))
                 .spacing(8)
                 .align_y(Alignment::Center);
             let line: Element<'a, App> = match &s.edit {
@@ -543,7 +543,7 @@ fn channels_section<'a>(m: &'a Main) -> Element<'a, App> {
                 Some(Edit::Delete(Target::Channel(id))) if *id == c.id => actions(vec![
                     text(format!("Apagar {}?", c.name))
                         .size(13)
-                        .color(FG2)
+                        .color(fg2())
                         .into(),
                     small("Apagar", theme::danger, Msg::Confirm),
                     small("Cancelar", theme::ghost, Msg::Cancel),
@@ -582,7 +582,7 @@ fn hook_section<'a>(m: &'a Main) -> Element<'a, App> {
     let state = match &s.hook {
         None => hint("Carregando…"),
         Some(Err(e)) => column![
-            text(e).size(14).color(DANGER),
+            text(e).size(14).color(red()),
             small("Tentar de novo", theme::outline, Msg::Load)
         ]
         .spacing(8)
@@ -592,7 +592,7 @@ fn hook_section<'a>(m: &'a Main) -> Element<'a, App> {
             None => "Configurado".to_owned(),
         })
         .size(14)
-        .color(FG)
+        .color(fg())
         .into(),
         Some(Ok(_)) => hint("Nenhum webhook configurado."),
     };
@@ -606,14 +606,14 @@ fn hook_section<'a>(m: &'a Main) -> Element<'a, App> {
     let note = s.note.as_ref().map(|(ok, msg)| {
         text(msg.as_str())
             .size(13)
-            .color(if *ok { FG2 } else { DANGER })
+            .color(if *ok { fg2() } else { red() })
     });
     let secret_box = s.secret.as_ref().map(|secret| {
         column![
             text("Copie agora: este valor não aparece de novo. Se perder, gere outro e atualize o destino.")
                 .size(13)
-                .color(DANGER),
-            text(secret.as_str()).size(13).color(FG),
+                .color(red()),
+            text(secret.as_str()).size(13).color(fg()),
         ]
         .spacing(4)
     });

@@ -73,6 +73,35 @@ pub struct Config {
     pub camera: Option<String>,
     /// Fundo da câmera: nenhum, desfoque ou imagem.
     pub camera_background: crate::camera::Background,
+    /// Tema da interface. Quem não tem o campo fica no escuro.
+    pub theme: ThemeMode,
+    /// Anel de quem está falando.
+    pub ring: RingStyle,
+    /// Fundo do tile sem câmera.
+    pub tile_bg: TileBg,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// `Continuous` segue o canto do tile; `Cut` tem o canto menor que o do tile e quebra nele.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RingStyle {
+    #[default]
+    Continuous,
+    Cut,
+}
+
+/// `Flat` é a cor da foto lisa; `Gradient` escurece o topo do tile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TileBg {
+    #[default]
+    Flat,
+    Gradient,
 }
 
 impl Default for Config {
@@ -107,6 +136,9 @@ impl Default for Config {
             last_voice: None,
             camera: None,
             camera_background: crate::camera::Background::default(),
+            theme: ThemeMode::default(),
+            ring: RingStyle::default(),
+            tile_bg: TileBg::default(),
         }
     }
 }
@@ -420,6 +452,26 @@ mod tests {
         c.set_volume("Ana", 30);
         c.set_volume("Ana", 0);
         assert_eq!(c.toggle_person("Ana").0, VOLUME_PADRAO);
+    }
+
+    #[test]
+    fn config_antiga_fica_no_visual_de_antes() {
+        let c: Config = serde_json::from_str(r#"{"mic_muted":true}"#).unwrap();
+        assert_eq!(
+            (c.theme, c.ring, c.tile_bg),
+            (ThemeMode::Dark, RingStyle::Continuous, TileBg::Flat)
+        );
+        let c = Config {
+            theme: ThemeMode::Light,
+            ring: RingStyle::Cut,
+            tile_bg: TileBg::Gradient,
+            ..Config::default()
+        };
+        let volta: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(
+            (volta.theme, volta.ring, volta.tile_bg),
+            (ThemeMode::Light, RingStyle::Cut, TileBg::Gradient)
+        );
     }
 
     #[test]
