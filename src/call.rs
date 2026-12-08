@@ -111,8 +111,6 @@ pub enum Event {
     /// quem assiste, o local primeiro. Só entra quem tem espectador.
     Viewers(HashMap<String, Vec<String>>),
     Share(share::State),
-    /// O que a transmissão mostrou no primeiro quadro, pra lembrar. `None`: esquecer.
-    ShareChosen(Option<share::Source>),
     /// Áudio da transmissão no ar: a escolha e os apps tocando.
     ShareAudio(share::View),
     /// Andamento da própria câmera.
@@ -354,7 +352,7 @@ impl Call {
         let (share, share_rx) = mpsc::unbounded_channel();
         let (camera, camera_rx) = mpsc::unbounded_channel();
         let (room, room_rx) = watch::channel(None);
-        let (states, audio, chosen, filming) = (tx.clone(), tx.clone(), tx.clone(), tx.clone());
+        let (states, audio, filming) = (tx.clone(), tx.clone(), tx.clone());
         let camera_preview = camera::Preview::default();
         let filming_room = room_rx.clone();
         let preview = share::Preview::default();
@@ -368,9 +366,6 @@ impl Call {
             },
             move |view| {
                 let _ = audio.send(Event::ShareAudio(view));
-            },
-            move |source| {
-                let _ = chosen.send(Event::ShareChosen(source));
             },
         );
         let filming = camera::run(
