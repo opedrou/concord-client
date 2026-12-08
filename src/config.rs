@@ -65,6 +65,10 @@ pub struct Config {
     pub greeted_on: Option<String>,
     /// Slug do último canal de voz em que entrou: o "Voltar pra" da home.
     pub last_voice: Option<String>,
+    /// Nome da câmera; `None` é a primeira que o sistema lista.
+    pub camera: Option<String>,
+    /// Fundo da câmera: nenhum, desfoque ou imagem.
+    pub camera_background: crate::camera::Background,
 }
 
 impl Default for Config {
@@ -95,6 +99,8 @@ impl Default for Config {
             autostart: true,
             greeted_on: None,
             last_voice: None,
+            camera: None,
+            camera_background: crate::camera::Background::default(),
         }
     }
 }
@@ -153,7 +159,7 @@ impl Config {
         let text = format!(
             "servidor {}, entrada {}, saída {}, ruído {:?}, sensibilidade {:?}, ganho {:?}, \
              volume geral {}, volumes {volumes:?}, mic mudo {}, surdo {}, transmissão {:?} \
-             com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}",
+             com áudio {}, notificações {}, iniciar com o computador {}, som de abertura em {}, câmera {} com fundo {:?}",
             self.server.as_deref().unwrap_or("nenhum"),
             self.input.as_deref().unwrap_or("padrão"),
             self.output.as_deref().unwrap_or("padrão"),
@@ -168,6 +174,8 @@ impl Config {
             self.notifications,
             self.autostart,
             self.greeted_on.as_deref().unwrap_or("nunca"),
+            self.camera.as_deref().unwrap_or("padrão"),
+            self.camera_background,
         );
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if *last != text {
@@ -535,5 +543,20 @@ mod tests {
         assert_eq!(c.server.as_deref(), Some("https://a.b"));
         assert_eq!(c.sidebar_width, SIDEBAR_PADRAO);
         assert!(c.members_open);
+    }
+
+    #[test]
+    fn camera_e_fundo_voltam_do_arquivo_e_faltando_ficam_no_padrao() {
+        let c: Config = serde_json::from_str(r#"{"mic_muted":true}"#).unwrap();
+        assert_eq!(c.camera, None);
+        assert_eq!(c.camera_background, crate::camera::Background::Nenhum);
+        let c = Config {
+            camera: Some("Webcam".into()),
+            camera_background: crate::camera::Background::Desfoque,
+            ..Config::default()
+        };
+        let c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(c.camera.as_deref(), Some("Webcam"));
+        assert_eq!(c.camera_background, crate::camera::Background::Desfoque);
     }
 }

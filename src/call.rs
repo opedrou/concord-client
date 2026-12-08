@@ -39,6 +39,7 @@ use tokio::{
 
 use crate::api::{self, Client};
 use crate::audio::{Engine, Meter, MicFrames, RATE};
+use crate::camera;
 use crate::config::Config;
 use crate::health::{self, Alive};
 use crate::share::{self, Capturer, Choice, Quality};
@@ -112,6 +113,8 @@ pub enum Event {
     ShareChosen(Option<share::Source>),
     /// Áudio da transmissão no ar: a escolha e os apps tocando.
     ShareAudio(share::View),
+    /// Andamento da própria câmera.
+    Camera(camera::State),
     /// Prévia pequena da transmissão de alguém, pela identity: um quadro só.
     Preview(String, Picture),
     /// Alguém tocou um som da soundboard. `by` é o nome, a chave do volume dela.
@@ -187,6 +190,15 @@ impl Drop for Pooled {
 }
 
 impl Picture {
+    /// Quadro já em RGBA, da câmera própria.
+    pub(crate) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            rgba: Bytes::from(rgba),
+        }
+    }
+
     /// Quadro do WebRTC em RGBA, num buffer do `pool`. ABGR do libyuv é R, G, B, A na
     /// memória: o RGBA do iced.
     fn of(frame: &BoxVideoFrame, pool: &Pool) -> Self {
@@ -279,6 +291,8 @@ const CAMERA_QUALITY: VideoQuality = VideoQuality::Medium;
 pub struct Call {
     cmd: UnboundedSender<Cmd>,
     share: UnboundedSender<share::Cmd>,
+    camera: UnboundedSender<camera::Cmd>,
+    camera_preview: camera::Preview,
     engine: Engine,
     screen: Screen,
     cameras: Cameras,
@@ -330,8 +344,11 @@ impl Call {
         let (tx, events) = mpsc::unbounded_channel();
         let (cmd, rx) = mpsc::unbounded_channel();
         let (share, share_rx) = mpsc::unbounded_channel();
+        let (camera, camera_rx) = mpsc::unbounded_channel();
         let (room, room_rx) = watch::channel(None);
-        let (states, audio, chosen) = (tx.clone(), tx.clone(), tx.clone());
+        let (states, audio, chosen, filming) = (tx.clone(), tx.clone(), tx.clone(), tx.clone());
+        let camera_preview = camera::Preview::default();
+        let filming_room = room_rx.clone();
         let preview = share::Preview::default();
         let sharing = share::run(
             share_rx,
@@ -348,6 +365,18 @@ impl Call {
                 let _ = chosen.send(Event::ShareChosen(source));
             },
         );
+        let filming = camera::run(
+            camera_rx,
+            filming_room,
+            camera::device,
+            camera_preview.clone(),
+            move |state| {
+                let _ = filming.send(Event::Camera(state));
+            },
+        );
+        let sharing = async move {
+            tokio::join!(sharing, filming);
+        };
         let task = Task {
             client,
             slug,
@@ -376,6 +405,8 @@ impl Call {
         let call = Call {
             cmd,
             share,
+            camera,
+            camera_preview,
             engine,
             screen,
             cameras,
@@ -444,6 +475,26 @@ impl Call {
         let _ = self.share.send(share::Cmd::Audio(choice));
     }
 
+    /// Liga a própria câmera; o andamento vem em [`Event::Camera`]. Já ligada, só troca o fundo
+    /// (e a câmera, se `device` for outra).
+    pub fn start_camera(&self, device: Option<String>, background: camera::Background) {
+        let _ = self.camera.send(camera::Cmd::Start(device, background));
+    }
+
+    pub fn stop_camera(&self) {
+        let _ = self.camera.send(camera::Cmd::Stop);
+    }
+
+    /// Troca o fundo da câmera ligada, sem reabrir.
+    pub fn set_camera_background(&self, background: camera::Background) {
+        let _ = self.camera.send(camera::Cmd::Background(background));
+    }
+
+    /// Quadro mais novo da própria câmera, pro tile local.
+    pub fn camera_preview(&self) -> &camera::Preview {
+        &self.camera_preview
+    }
+
     pub fn stop_share(&self) {
         let _ = self.share.send(share::Cmd::Stop);
     }
@@ -451,6 +502,7 @@ impl Call {
     /// Sai de forma limpa, com `room.close()`. Termina em `Ended(End::Left)`.
     pub fn leave(&self) {
         self.stop_share();
+        self.stop_camera();
         let _ = self.cmd.send(Cmd::Leave);
     }
 

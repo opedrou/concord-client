@@ -19,6 +19,7 @@ use crate::share::{Quality, Source, State};
 
 const ALERT: &[u8] = include_bytes!("../../assets/icons/alert-triangle.svg").as_slice();
 const VIDEO: &[u8] = include_bytes!("../../assets/icons/video.svg").as_slice();
+const VIDEO_OFF: &[u8] = include_bytes!("../../assets/icons/video-off.svg").as_slice();
 const MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/maximize.svg").as_slice();
 const MUSIC: &[u8] = include_bytes!("../../assets/icons/music.svg").as_slice();
 
@@ -599,6 +600,29 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
             "Parar de ouvir (Ctrl+Shift+D)"
         },
     );
+    let filming = matches!(
+        call.camera,
+        crate::camera::State::Starting | crate::camera::State::On
+    );
+    let camera = button(
+        container(icon(
+            if filming { VIDEO } else { VIDEO_OFF },
+            20.0,
+            if filming { ACCENT2 } else { FG2 },
+        ))
+        .center(46),
+    )
+    .padding(0)
+    .style(theme::bar_toggle(filming))
+    .on_press_maybe(call.call.is_some().then_some(Msg::ToggleCamera));
+    let camera = tipped(
+        container(camera).id("camera").into(),
+        if filming {
+            "Desligar a câmera (Ctrl+Shift+V)"
+        } else {
+            "Ligar a câmera (Ctrl+Shift+V)"
+        },
+    );
     let on_air = matches!(call.share, State::Choosing | State::Live);
     let screen =
         button(container(icon(SCREEN, 20.0, if on_air { ACCENT2 } else { FG2 })).center(46))
@@ -676,7 +700,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
     };
 
     container(
-        row![mic, ears, screen, sounds, invite]
+        row![mic, ears, camera, screen, sounds, invite]
             .push((!compact).then_some(separator))
             .push(leave)
             .spacing(if compact { 4 } else { 8 })

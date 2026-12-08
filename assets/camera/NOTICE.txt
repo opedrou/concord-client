@@ -1,0 +1,10 @@
+Arquivos de terceiros usados no fundo da câmera.
+
+selfie_landscape.onnx
+  Modelo "MediaPipe Selfie Segmentation" (variante landscape, 144x256), do Google, licença
+  Apache-2.0 (texto em LICENSE-Apache-2.0.txt). Versão em ONNX publicada em
+  onnx-community/mediapipe_selfie_segmentation_landscape, também Apache-2.0. Sem alterações.
+
+mesa.jpg, natureza.jpg
+  Fotos do Unsplash (licença do Unsplash: uso livre, sem atribuição obrigatória), cortadas em
+  16:9 e reduzidas a 1280x720. Autores: Samantha Gades (mesa) e Ali Kazal (natureza).
