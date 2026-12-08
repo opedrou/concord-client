@@ -1664,3 +1664,153 @@ async fn bancada_soundboard() {
     call.leave();
     evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
 }
+
+/// Modo foco nos dois sentidos, com o site local e o Chrome na sala de teste (o mic falso dele
+/// bipa e usa o mesmo usuário do app). App -> site: com o foco ligado sem ninguém, o fone fica
+/// mudo e o Chrome vê o anel `excluded`; marcando o usuário, a voz volta e o anel vira
+/// `listening`; desligando, o anel some e o nível é o de antes. Site -> app: o Chrome liga o
+/// foco (Ctrl+Shift+F) e o app lê `not_hearing_me`; desligando, volta. Uso:
+/// `CONCORD_URL=... CONCORD_USER=... CONCORD_PASS=... CONCORD_ROOM=... CONCORD_BANCADA=...
+/// src/audio/bancada.sh bancada_foco`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "precisa do PipeWire próprio e do site local: src/audio/bancada.sh"]
+async fn bancada_foco() {
+    use crate::api::{Client, Secret};
+    use crate::call::{Call, Event};
+    use std::io::{BufRead, BufReader, Write};
+
+    let raiz = std::env::var("BANCADA_RAIZ").expect("rode por src/audio/bancada.sh");
+    let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("faltou {n}"));
+    let out = std::env::var("OUT").unwrap_or_else(|_| raiz.clone());
+    let base = var("CONCORD_URL");
+    let usuario = var("CONCORD_USER");
+    let cookie = Client::new(&base, None)
+        .login(&usuario, &Secret(var("CONCORD_PASS")))
+        .await
+        .expect("login");
+    let client = Client::new(&base, Some(cookie));
+
+    let mut rig = Rig::new();
+    rig.load(
+        "module-null-sink sink_name=bancada_web channels=2 rate=48000 \
+         sink_properties=device.description=BancadaWeb",
+    );
+    let (engine, mic) = Engine::start(prefs(NoiseLevel::Off)).expect("start");
+    let (call, mut events) = Call::join(
+        client.clone(),
+        var("CONCORD_ROOM"),
+        "bancada-foco".into(),
+        engine.clone(),
+        mic,
+        true,
+    );
+    evento(&mut events, |e| matches!(e, Event::Connected)).await;
+
+    let mut web = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audio/foco.mjs"))
+        .env("OUT", &out)
+        .env("PULSE_SINK", "bancada_web")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("node");
+    let mut ordem = web.stdin.take().unwrap();
+    let saida = web.stdout.take().unwrap();
+    let (tx, mut linhas) = tokio::sync::mpsc::unbounded_channel();
+    thread::spawn(move || {
+        for linha in BufReader::new(saida).lines().map_while(Result::ok) {
+            println!("{linha}");
+            let _ = tx.send(linha);
+        }
+    });
+    web_diz(&mut linhas, "WEB NA SALA").await;
+    // Espera o bipe do Chrome chegar no fone antes de medir.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let capture = Capture::start("bancada_fone.monitor");
+    let nivel = |s: &'static str| {
+        let capture = &capture;
+        async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            capture.reset();
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            let rms = capture.rms();
+            println!("FOCO fone ({s}): rms {rms:.4}");
+            rms
+        }
+    };
+    let foco = |on: bool, nomes: &[&str]| {
+        let nomes: Vec<String> = nomes.iter().map(|n| (*n).to_owned()).collect();
+        engine.set_focus(on.then(|| nomes.clone()));
+        call.set_focus(on, &nomes);
+    };
+
+    let antes = nivel("sem foco").await;
+    assert!(antes > 0.005, "o bipe do Chrome não chegou: {antes}");
+
+    // Foco ligado sem ninguém: fone mudo, e o Chrome vê o anel de excluído.
+    foco(true, &[]);
+    let calado = nivel("foco, ninguém marcado").await;
+    assert!(calado < antes / 20.0, "{calado} contra {antes}");
+    writeln!(ordem, "anel").unwrap();
+    assert!(
+        web_diz(&mut linhas, "WEB ANEL").await.ends_with("excluded"),
+        "o site tem de ver o anel de excluído"
+    );
+    writeln!(ordem, "print").unwrap();
+    web_diz(&mut linhas, "WEB PRINT").await;
+
+    // Marcando o usuário (o Chrome tem o mesmo nome): a voz volta, o anel vira "listening".
+    foco(true, &[usuario.as_str()]);
+    let marcado = nivel("foco, usuário marcado").await;
+    assert!(marcado > antes / 2.0, "{marcado} contra {antes}");
+    writeln!(ordem, "anel").unwrap();
+    assert!(
+        web_diz(&mut linhas, "WEB ANEL")
+            .await
+            .ends_with("listening")
+    );
+
+    // Desligar devolve o que era: sem anel, e o nível de antes (os volumes não foram tocados).
+    foco(false, &[usuario.as_str()]);
+    let depois = nivel("sem foco de novo").await;
+    assert!(depois > antes / 2.0, "{depois} contra {antes}");
+    writeln!(ordem, "anel").unwrap();
+    assert!(web_diz(&mut linhas, "WEB ANEL").await.ends_with("nenhum"));
+
+    // Site -> app: o Chrome liga o foco sem ninguém, e o app lê "não me ouve".
+    let nao_me_ouve = |lista: &[crate::call::Live]| {
+        lista
+            .iter()
+            .filter(|p| !p.is_local)
+            .any(|p| p.not_hearing_me)
+    };
+    writeln!(ordem, "foco").unwrap();
+    web_diz(&mut linhas, "WEB FOCO").await;
+    evento(
+        &mut events,
+        |e| matches!(e, Event::Participants(l) if nao_me_ouve(l)),
+    )
+    .await;
+    println!("FOCO site -> app: o app leu o foco do Chrome (not_hearing_me)");
+    writeln!(ordem, "faixa").unwrap();
+    assert!(
+        web_diz(&mut linhas, "WEB FAIXA")
+            .await
+            .contains("MODO FOCO")
+    );
+    writeln!(ordem, "foco").unwrap();
+    web_diz(&mut linhas, "WEB FOCO").await;
+    evento(
+        &mut events,
+        |e| matches!(e, Event::Participants(l) if !nao_me_ouve(l)),
+    )
+    .await;
+    println!("FOCO site -> app: desligado no Chrome, o app leu de volta");
+
+    drop(ordem);
+    web_diz(&mut linhas, "WEB OK").await;
+    assert!(web.wait().unwrap().success());
+    call.leave();
+    evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
+}

@@ -128,6 +128,8 @@ pub enum Event {
 enum Cmd {
     Mute(bool),
     MutedPeople(Vec<String>),
+    /// Valor de `concord.focus`, já codificado.
+    Focus(String),
     /// Identity de quem assistir; `None` para de assistir.
     Watch(Option<String>),
     /// Mensagem da soundboard já pronta, pra todos. Sem sala, se perde, como no site.
@@ -364,6 +366,7 @@ impl Call {
             engine: engine.clone(),
             muted: mic_muted,
             people: Vec::new(),
+            focus: String::new(),
             watching: None,
             screen: screen.clone(),
             cameras: cameras.clone(),
@@ -426,6 +429,12 @@ impl Call {
     /// Nomes com voz em zero: vai pro atributo `concord.muted`.
     pub fn set_muted_people(&self, names: Vec<String>) {
         let _ = self.cmd.send(Cmd::MutedPeople(names));
+    }
+
+    /// Modo foco: anuncia `concord.focus` (`on:` e os nomes que seguem audíveis, ou vazio
+    /// com o foco desligado), no mesmo formato do site.
+    pub fn set_focus(&self, on: bool, allowed: &[String]) {
+        let _ = self.cmd.send(Cmd::Focus(encode_focus(on, allowed)));
     }
 
     /// Abre a captura; o andamento vem em [`Event::Share`] e o do áudio, se `audio`, em
@@ -509,6 +518,16 @@ fn encode_muted(names: &[String]) -> String {
     v.sort_unstable();
     v.dedup();
     v.join(",")
+}
+
+/// `encodeFocus` da web: vazio com o foco desligado; ligado, `on:` e os nomes, mesmo sem
+/// ninguém (foco ligado sem ninguém é um estado real).
+fn encode_focus(on: bool, allowed: &[String]) -> String {
+    if on {
+        format!("on:{}", encode_muted(allowed))
+    } else {
+        String::new()
+    }
 }
 
 /// Sids ordenados e sem repetição, separados por vírgula: o valor de `concord.watching`.
@@ -627,6 +646,7 @@ struct Ctl {
     /// Último estado pedido do mic.
     muted: bool,
     people: Vec<String>,
+    focus: String,
     /// Quem está sendo assistido: vale entre reconexões.
     watching: Option<String>,
     screen: Screen,
@@ -712,6 +732,8 @@ struct Session {
     last: Vec<Live>,
     /// Último `concord.muted` enviado nesta sala.
     sent_muted: String,
+    /// Último `concord.focus` enviado nesta sala.
+    sent_focus: String,
     /// Último `concord.watching` enviado nesta sala; também vale como o valor local, que
     /// o servidor só devolve depois.
     sent_watching: String,
@@ -747,6 +769,7 @@ impl Ctl {
                         self.engine.set_mic_muted(m);
                     }
                     Some(Cmd::MutedPeople(p)) => self.people = p,
+                    Some(Cmd::Focus(f)) => self.focus = f,
                     Some(Cmd::Watch(w)) => self.watching = w,
                     Some(Cmd::Soundboard(_)) => {}
                     #[cfg(test)]
@@ -1006,6 +1029,7 @@ impl Task {
             voices: HashMap::new(),
             last: Vec::new(),
             sent_muted: String::new(),
+            sent_focus: String::new(),
             sent_watching: String::new(),
             last_viewers: HashMap::new(),
             reconnecting: None,
@@ -1023,6 +1047,7 @@ impl Task {
         s.subscribe_all(ctl.watching.as_deref());
         s.peek_all(ctl.watching.as_deref());
         s.send_muted(&ctl.people);
+        s.send_focus(&ctl.focus);
         s.send_watching(ctl.watching.as_deref());
         self.set_recording(s);
         self.refresh(s);
@@ -1055,6 +1080,10 @@ impl Task {
                     Some(Cmd::MutedPeople(p)) => {
                         ctl.people = p;
                         debounce = Some(Instant::now() + MUTED_DEBOUNCE);
+                    }
+                    Some(Cmd::Focus(f)) => {
+                        ctl.focus = f;
+                        s.send_focus(&ctl.focus);
                     }
                     Some(Cmd::Watch(w)) => {
                         s.watch(ctl, w);
@@ -1291,6 +1320,8 @@ impl Task {
                 s.peek_all(ctl.watching.as_deref());
                 s.sent_muted.clear();
                 s.send_muted(&ctl.people);
+                s.sent_focus.clear();
+                s.send_focus(&ctl.focus);
                 s.sent_watching.clear();
             }
             RoomEvent::LocalTrackRepublished { publication, .. }
@@ -1576,6 +1607,21 @@ impl Session {
         tokio::spawn(async move {
             let _ = me
                 .set_attributes(HashMap::from([(MUTED_ATTRIBUTE.to_owned(), value)]))
+                .await;
+        });
+    }
+
+    /// Anuncia `concord.focus` só se mudou. Vazio apaga o atributo, que é o foco desligado.
+    fn send_focus(&mut self, value: &str) {
+        if value == self.sent_focus {
+            return;
+        }
+        self.sent_focus = value.to_owned();
+        let value = value.to_owned();
+        let me = self.room.local_participant();
+        tokio::spawn(async move {
+            let _ = me
+                .set_attributes(HashMap::from([(FOCUS_ATTRIBUTE.to_owned(), value)]))
                 .await;
         });
     }
@@ -1954,6 +2000,19 @@ mod tests {
         assert_eq!(sender("bia__abc", ""), "bia");
         assert_eq!(sender("zeca", ""), "zeca");
         assert_eq!(sender("", ""), "alguém");
+    }
+
+    #[test]
+    fn foco_anunciado_no_formato_do_site() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(encode_focus(false, &n(&["ana"])), "", "desligado é vazio");
+        assert_eq!(encode_focus(true, &[]), "on:", "ligado sem ninguém");
+        assert_eq!(encode_focus(true, &n(&["zeca", "ana"])), "on:ana,zeca");
+        // O que o site lê de volta: eu na lista, ouvido; fora dela, excluído.
+        let mut attrs = HashMap::new();
+        attrs.insert(FOCUS_ATTRIBUTE.to_owned(), encode_focus(true, &n(&["ana"])));
+        assert!(!not_hearing(&attrs, "ana"));
+        assert!(not_hearing(&attrs, "bia"));
     }
 
     #[test]
