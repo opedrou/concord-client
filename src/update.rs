@@ -38,15 +38,16 @@ const ASSET: &str = "concord-client-linux-x86_64";
 /// Novidades mostradas uma vez, na primeira abertura depois de atualizar. Só aparecem se a
 /// versão daqui for a do `Cargo.toml`: texto esquecido de uma versão velha não volta como novo.
 pub const NEWS: (&str, &[&str]) = (
-    "0.1.20",
+    "0.1.21",
     &[
-        "Soundboard na call: o botão de música na barra abre os sons, que tocam pra todo mundo, \
-         no aplicativo e no site. Parar corta o som pra todos.",
-        "Configurações › Soundboard sobe um som (mp3, ogg, wav, flac ou m4a, até 1 MB) e apaga \
-         os que você subiu.",
-        "Volume da soundboard separado por pessoa, no mesmo painel do volume da voz.",
-        "Corrigido: o botão de silenciar cobria o selo LIVE na barra lateral, e o Parar da \
-         transmissão não tinha fundo.",
+        "Câmera própria: botão na barra e Ctrl+Shift+V, com fundo desfocado ou imagem. A câmera \
+         e o fundo ficam em Configurações › Câmera.",
+        "Na call: modo foco (Ctrl+Shift+F), modo teatro (T), chat da call junto com o do site e \
+         o último quadro com aviso quando a transmissão termina.",
+        "Soundboard: ouvir só pra você, renomear e cortar. Redução de ruído GTCRN como quarto \
+         nível, em Configurações › Voz.",
+        "Configurações ganharam Perfil (foto e senha), Aparência (tema claro) e, para \
+         administradores, Admin (contas, canais e webhook).",
     ],
 );
 
