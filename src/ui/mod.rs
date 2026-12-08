@@ -1,4 +1,5 @@
 //! Telas e estado do app. A rede roda em `Task`; o resto é síncrono.
+mod admin;
 mod avatar;
 mod board;
 mod chat;
@@ -247,6 +248,8 @@ struct Main {
     library: board::Library,
     /// Aba Perfil das configurações.
     profile: profile::Profile,
+    /// Aba Admin das configurações.
+    admin: admin::State,
 }
 
 /// Slider da aba Voz com botão "Padrão".
@@ -268,6 +271,8 @@ pub enum Tab {
     Soundboard,
     About,
     Profile,
+    /// Só pra admin.
+    Admin,
 }
 
 #[derive(Clone, Debug)]
@@ -457,6 +462,8 @@ pub enum Msg {
     Profile(profile::Msg),
     /// Chat da call.
     Talk(talk::Msg),
+    /// Aba Admin das configurações: usuários, canais e webhook.
+    Admin(admin::Msg),
 }
 
 /// O que a pessoa fez, pro log: cliques e escolhas, nunca texto digitado nem título de
@@ -540,6 +547,7 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::SoundLibrary(msg) => return board::library_action(msg),
         Msg::Profile(msg) => return profile::action(msg),
         Msg::Talk(msg) => return talk::action(msg),
+        Msg::Admin(msg) => return admin::action(msg),
         _ => return None,
     })
 }
@@ -1032,6 +1040,10 @@ impl App {
                 Screen::Main(m) => profile::update(m, msg),
                 _ => Task::none(),
             },
+            Msg::Admin(msg) => match &mut self.screen {
+                Screen::Main(m) if m.user.is_admin => admin::update(m, msg),
+                _ => Task::none(),
+            },
             Msg::Frame(now) => {
                 if let Some(call) = self.call_mut() {
                     call.tick(now);
@@ -1356,10 +1368,20 @@ impl App {
                 self.persist();
                 Task::none()
             }
+            Msg::OpenSettings(Tab::Admin) if !matches!(&self.screen, Screen::Main(m) if m.user.is_admin) => {
+                Task::none()
+            }
             Msg::OpenSettings(tab) => {
                 if let Screen::Main(m) = &mut self.screen {
                     m.settings = Some(tab);
                     m.confirm = false;
+                }
+                if tab == Tab::Admin {
+                    self.stop_probe();
+                    return match &mut self.screen {
+                        Screen::Main(m) => admin::update(m, admin::Msg::Load),
+                        _ => Task::none(),
+                    };
                 }
                 if tab == Tab::Soundboard {
                     self.stop_probe();
@@ -2386,6 +2408,7 @@ impl App {
             mentions: HashMap::new(),
             library: board::Library::default(),
             profile: profile::Profile::default(),
+            admin: admin::State::default(),
         };
         let avatars = main.fetch_avatars();
         let fresh = main.refresh();
@@ -6126,5 +6149,8 @@ mod tests {
                 .matches_image("snapshots/sidebar-hover-mudo.png")
                 .unwrap()
         );
+        admin_tests::prints();
     }
+
+    mod admin_tests;
 }

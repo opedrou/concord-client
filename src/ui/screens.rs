@@ -316,6 +316,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
             item("Soundboard", Tab::Soundboard),
             item("Sobre", Tab::About)
         ]
+        .push(m.user.is_admin.then(|| item("Admin", Tab::Admin)))
         .spacing(4),
     )
     .padding(14)
@@ -330,6 +331,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         Tab::Notifications => notifications_panel(config),
         Tab::Soundboard => super::board::library_panel(m),
         Tab::About => about_panel(m),
+        Tab::Admin => super::admin::panel(m),
     };
     let close = button(container(icon(CLOSE, 16.0, FG2)).center(32))
         .padding(0)
