@@ -14,6 +14,7 @@ mod stage;
 mod talk;
 pub mod theme;
 mod voice;
+mod voice_fx;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -30,7 +31,7 @@ use crate::api::{
 };
 use crate::audio::{
     self, Devices, Effect, Engine, GAIN_DEFAULT_DB, MANUAL_DEFAULT_DB, MANUAL_MIN_DB, Meter,
-    NoiseLevel,
+    NoiseLevel, VoiceFx,
 };
 use crate::call::{self, Call, End};
 use crate::config::{
@@ -454,6 +455,9 @@ pub enum Msg {
     SetTileBg(TileBg),
     /// Configurações › Experimental: liga o modificador de voz.
     SetVoiceFx(bool),
+    /// Sliders ou preset do modificador. `true` grava na hora; arrastando, grava só ao
+    /// soltar (`VolumeDone`).
+    VoiceFx(VoiceFx, bool),
     /// Configurações › Experimental: liga o overlay.
     SetOverlay(bool),
     /// Aba da janela de novidades: `true` mostra o que está em teste.
@@ -573,6 +577,7 @@ fn action(msg: &Msg) -> Option<String> {
             "ligou o modificador de voz",
             "desligou o modificador de voz",
         ),
+        Msg::VoiceFx(fx, true) => format!("mudou o modificador de voz pra {fx:?}"),
         Msg::SetOverlay(b) => on(*b, "ligou o overlay", "desligou o overlay"),
         Msg::NewsTesting(b) => on(*b, "abriu as novidades em teste", "abriu as novidades"),
         Msg::Autostart(b) => on(
@@ -1490,6 +1495,10 @@ impl App {
                         Msg::CameraDevices(list.unwrap_or_default())
                     });
                 }
+                // Com o modificador ligado, o "Ouvir minha voz" dele precisa do motor de teste.
+                if tab == Tab::Experimental && self.config.voice_fx_on {
+                    return self.start_probe();
+                }
                 if tab != Tab::Voice {
                     self.stop_probe();
                     return Task::none();
@@ -1762,6 +1771,14 @@ impl App {
             Msg::SetVoiceFx(on) => {
                 self.config.voice_fx_on = on;
                 self.persist();
+                self.voice_fx_switched()
+            }
+            Msg::VoiceFx(fx, save) => {
+                self.config.voice_fx = fx;
+                if save {
+                    self.persist();
+                }
+                self.apply_voice_fx();
                 Task::none()
             }
             Msg::SetOverlay(on) => {
@@ -2029,6 +2046,27 @@ impl App {
         }
     }
 
+    fn apply_voice_fx(&self) {
+        if let Some(engine) = self.engine() {
+            engine.set_voice_fx(self.config.voice_fx());
+        }
+    }
+
+    /// O interruptor do modificador vale na call na hora. Na aba Experimental, ligar abre o
+    /// motor de teste pro "Ouvir minha voz", e desligar solta.
+    fn voice_fx_switched(&mut self) -> Task<Msg> {
+        self.apply_voice_fx();
+        let here = matches!(&self.screen, Screen::Main(m) if m.settings == Some(Tab::Experimental));
+        match (here, self.config.voice_fx_on) {
+            (true, true) => self.start_probe(),
+            (true, false) => {
+                self.stop_probe();
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     fn close_settings(&mut self) {
         if let Screen::Main(m) = &mut self.screen {
             m.settings = None;
@@ -2045,13 +2083,16 @@ impl App {
         }
     }
 
-    /// Abre o motor de teste se a aba Voz está aberta e não há call nem teste.
+    /// Abre o motor de teste se a aba Voz (ou a Experimental, com o modificador ligado) está
+    /// aberta e não há call nem teste.
     fn start_probe(&mut self) -> Task<Msg> {
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
         let idle = matches!(m.probe, Probe::Off | Probe::Failed);
-        if m.settings != Some(Tab::Voice) || m.call.is_some() || !idle {
+        let tab = m.settings == Some(Tab::Voice)
+            || (m.settings == Some(Tab::Experimental) && self.config.voice_fx_on);
+        if !tab || m.call.is_some() || !idle {
             return Task::none();
         }
         m.next_probe += 1;
@@ -5302,6 +5343,62 @@ mod tests {
     }
 
     #[test]
+    fn modificador_de_voz_grava_e_chega_no_motor() {
+        use crate::audio::{Command, Preset};
+        let mut a = voice_app();
+        let _ = a.update(Msg::OpenSettings(Tab::Experimental));
+        assert!(
+            matches!(probe_of(&mut a), Probe::Off),
+            "desligado não abre o mic"
+        );
+        let _ = a.update(Msg::SetVoiceFx(true));
+        assert!(
+            matches!(probe_of(&mut a), Probe::Opening(_)),
+            "ligado abre o motor de teste pro Ouvir minha voz"
+        );
+        let (engine, recebido) = Engine::fake();
+        main_of(&mut a).probe = Probe::On(engine.clone(), engine.meter());
+        let antes = saves();
+        let _ = a.update(Msg::VoiceFx(Preset::Robot.fx(), true));
+        assert_eq!(a.config.voice_fx, Preset::Robot.fx());
+        assert_eq!(saves(), antes + 1, "preset grava na hora");
+        let mexido = VoiceFx {
+            pitch: -3,
+            ..Preset::Robot.fx()
+        };
+        let _ = a.update(Msg::VoiceFx(mexido, false));
+        assert_eq!(saves(), antes + 1, "arrastando não grava");
+        let _ = a.update(Msg::VolumeDone);
+        assert_eq!(saves(), antes + 2, "soltar grava");
+        let _ = a.update(Msg::Monitor(true));
+        assert!(
+            main_of(&mut a).monitor,
+            "o mesmo Ouvir minha voz da aba Voz"
+        );
+        let _ = a.update(Msg::SetVoiceFx(false));
+        assert!(
+            matches!(probe_of(&mut a), Probe::Off),
+            "desligar solta o mic"
+        );
+        let enviados: Vec<_> = recebido
+            .try_iter()
+            .filter_map(|c| match c {
+                Command::VoiceFx(fx) => Some(fx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(enviados, [Some(Preset::Robot.fx()), Some(mexido), None]);
+        assert_eq!(a.config.voice_fx, mexido, "os sliders ficam guardados");
+        let lida: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(lida.voice_fx, VoiceFx::default());
+        assert_eq!(
+            lida.audio_prefs().voice_fx,
+            None,
+            "config antiga abre sem efeito"
+        );
+    }
+
+    #[test]
     fn aba_em_teste_das_novidades_leva_pra_experimental() {
         let mut a = main_app();
         a.news = true;
@@ -6108,6 +6205,27 @@ mod tests {
             }
             print(&a, nome);
         }
+        // Modificador de voz ligado: um preset escolhido, e mexido com todos os sliders à vista.
+        main_of(&mut a).settings = Some(Tab::Experimental);
+        a.config.voice_fx_on = true;
+        a.config.voice_fx = crate::audio::Preset::Robot.fx();
+        print(&a, "config-experimental-voz");
+        a.config.voice_fx = VoiceFx {
+            pitch: 5,
+            robot: 40,
+            robot_hz: 60,
+            radio: 20,
+            echo: 30,
+            echo_ms: 250,
+            reverb: 50,
+        };
+        print_scrolled(
+            &a,
+            "config-experimental-voz-fim",
+            Size::new(1200.0, 760.0),
+            30.0,
+        );
+        a.config.voice_fx_on = false;
         // Soundboard sem admin: o "Apagar" só no som que a pessoa subiu.
         let _ = a.update(Msg::OpenSettings(Tab::Soundboard));
         main_of(&mut a).user.is_admin = false;

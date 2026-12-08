@@ -1,5 +1,5 @@
-//! Cadeia do mic: APM -> ganho manual -> RNNoise -> limite -> gate. Processa bloco a bloco,
-//! sem I/O.
+//! Cadeia do mic: APM -> ganho manual -> RNNoise -> limite -> gate -> modificador de voz.
+//! Processa bloco a bloco, sem I/O.
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use nnnoiseless::DenoiseState;
 
@@ -7,6 +7,7 @@ use super::{
     FRAME, Meter, MicGain, NoiseLevel, RATE, Sensitivity,
     gate::{Gate, level_db},
     gtcrn::{self, Gtcrn},
+    voice_fx::{VoiceChain, VoiceFx},
 };
 
 /// A bancada mede sem o gate, que zera a sobra de eco e esconderia o trabalho do APM.
@@ -38,6 +39,8 @@ pub struct MicChain {
     gtcrn: Option<Gtcrn>,
     /// Troca de nível pro GTCRN ou dele: mistura o bloco todo pra não dar degrau.
     fade: Option<Fade>,
+    /// Modificador de voz: só existe com o interruptor ligado.
+    fx: Option<VoiceChain>,
     pub muted: bool,
 }
 
@@ -63,7 +66,7 @@ const KNEE: f32 = 0.5;
 /// do joelho uma tangente hiperbólica encosta no teto, com a mesma inclinação no joelho.
 /// Não tem memória: não atrasa nem bombeia, mas distorce o pico de quem passa muito do
 /// teto. Se isso incomodar, o próximo passo é um limitador com envelope.
-fn limit(sample: f32) -> i16 {
+pub(super) fn limit(sample: f32) -> i16 {
     let x = sample / 32768.0;
     let over = (x.abs() - KNEE).max(0.0) / (1.0 - KNEE);
     let y = x.signum() * (x.abs().min(KNEE) + (1.0 - KNEE) * over.tanh());
@@ -86,6 +89,7 @@ impl MicChain {
             previous: noise,
             gtcrn: None,
             fade: None,
+            fx: None,
             muted: true,
         }
     }
@@ -112,6 +116,15 @@ impl MicChain {
             self.apm = new_apm(self.noise, gain);
         }
         self.gain = gain;
+    }
+
+    /// `None` desliga e solta o estado: a cadeia volta a ser a de sem modificador.
+    pub fn set_voice_fx(&mut self, fx: Option<VoiceFx>) {
+        match (fx, &mut self.fx) {
+            (None, _) => self.fx = None,
+            (Some(fx), Some(chain)) => chain.set(fx),
+            (Some(fx), None) => self.fx = Some(VoiceChain::new(fx)),
+        }
     }
 
     /// Som final da saída: tem que entrar antes do bloco de mic correspondente.
@@ -149,6 +162,15 @@ impl MicChain {
             gain: self.gate.gain(),
             passing: self.gate.passing(),
         });
+        // Depois do gate e do medidor, que decidem pela voz original. Mudo não gasta CPU
+        // com efeito e zera as caudas.
+        if let Some(fx) = &mut self.fx {
+            if self.muted {
+                fx.forget();
+            } else {
+                fx.process(block);
+            }
+        }
         (!self.muted).then(|| block.to_vec())
     }
 
@@ -434,6 +456,50 @@ mod tests {
             chain.noise
         );
         assert!(chain.gtcrn.is_none(), "saiu do nível, soltou o modelo");
+    }
+
+    /// O gate e o medidor decidem pela voz original; o eco e o reverb seguem soando depois
+    /// que o gate fecha; e desligar volta a sair bit a bit igual a quem nunca ligou.
+    #[test]
+    fn modificador_vem_depois_do_gate_e_solta_a_cauda() {
+        use super::super::Preset;
+        let chain = |fx| {
+            let meter = Meter::new();
+            let mut c = MicChain::new(
+                NoiseLevel::Off,
+                Sensitivity::Manual(-40.0),
+                MicGain::Manual(0.0),
+                meter.clone(),
+            );
+            c.muted = false;
+            c.set_voice_fx(fx);
+            (c, meter)
+        };
+        let (mut seco, seco_meter) = chain(None);
+        let (mut caverna, caverna_meter) = chain(Some(Preset::Cave.fx()));
+        let mut fim = (vec![], vec![]);
+        // 1 s de tom e 1 s de silêncio.
+        for t in 0..200 {
+            let input = if t < 100 { speech_like(t) } else { [0; FRAME] };
+            let a = seco.process(&mut input.clone()).expect("bloco");
+            let b = caverna.process(&mut input.clone()).expect("bloco");
+            assert_eq!(seco.gate.passing(), caverna.gate.passing(), "bloco {t}");
+            assert_eq!(seco_meter.level_db(), caverna_meter.level_db(), "bloco {t}");
+            if t >= 190 {
+                fim.0.extend(a);
+                fim.1.extend(b);
+            }
+        }
+        assert!(!caverna.gate.passing(), "o gate fechou");
+        assert!(fim.0.iter().all(|s| *s == 0));
+        assert!(level_db(&fim.1) > -60.0, "{} dBFS", level_db(&fim.1));
+
+        caverna.set_voice_fx(None);
+        for t in 200..300 {
+            let a = seco.process(&mut speech_like(t));
+            let b = caverna.process(&mut speech_like(t));
+            assert_eq!(a, b, "bloco {t}");
+        }
     }
 
     #[test]

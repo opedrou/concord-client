@@ -10,7 +10,7 @@ use tokio::sync::mpsc::Sender;
 use crate::health::{self, Beat};
 
 use super::{
-    AudioPrefs, FRAME, Meter, MicGain, NoiseLevel, Sensitivity,
+    AudioPrefs, FRAME, Meter, MicGain, NoiseLevel, Sensitivity, VoiceFx,
     device::{self, Opened, Seen},
     mic::MicChain,
     mixer::{Echo, Mixer, VoiceQueue},
@@ -36,6 +36,8 @@ pub enum Command {
     Noise(NoiseLevel),
     Sensitivity(Sensitivity),
     Gain(MicGain),
+    /// Modificador de voz; `None` desliga.
+    VoiceFx(Option<VoiceFx>),
     Input(Option<String>),
     Output(Option<String>),
     Effect(&'static [u8]),
@@ -212,6 +214,7 @@ pub fn run(
 ) {
     let mut mixer = Mixer::new(prefs.master, prefs.volumes);
     let mut chain = MicChain::new(prefs.noise, prefs.sensitivity, prefs.mic_gain, meter);
+    chain.set_voice_fx(prefs.voice_fx);
     let mut input = Side::new(prefs.input);
     let mut output = Side::new(prefs.output);
     let mut mix = [0f32; FRAME];
@@ -300,6 +303,7 @@ pub fn run(
                 Command::Noise(level) => chain.set_noise(level),
                 Command::Sensitivity(sensitivity) => chain.gate.set_sensitivity(sensitivity),
                 Command::Gain(gain) => chain.set_gain(gain),
+                Command::VoiceFx(fx) => chain.set_voice_fx(fx),
                 Command::Input(name) => {
                     log!(
                         "áudio: entrada escolhida: {}",

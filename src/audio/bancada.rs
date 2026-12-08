@@ -109,6 +109,7 @@ pub(crate) fn prefs(noise: NoiseLevel) -> AudioPrefs {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     }
 }
 
@@ -1343,6 +1344,114 @@ fn depois(blocos: &Blocos, t0: Instant) -> (Option<Instant>, f64, f64) {
     let inicio = novos.clone().find(|(_, s)| rms(*s) > 0.01).map(|(t, _)| *t);
     let pico = novos.clone().map(|(_, s)| rms(*s)).fold(0.0, f64::max);
     (inicio, pico, novos.map(|(_, s)| s).sum())
+}
+
+/// PCM cru de uma fonte, enquanto o [`Killed`] viver.
+fn grava_pcm(source: &str) -> (Killed, Arc<Mutex<Vec<i16>>>) {
+    let mut child = Command::new("parec")
+        .args(["-d", source, "--format=s16le", "--rate=48000"])
+        .args(["--channels=1", "--raw", "--latency-msec=10"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("parec");
+    let mut stdout = child.stdout.take().unwrap();
+    let pcm = Arc::new(Mutex::new(Vec::new()));
+    let saida = pcm.clone();
+    thread::spawn(move || {
+        let mut bytes = [0u8; FRAME * 2];
+        while stdout.read_exact(&mut bytes).is_ok() {
+            let block = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| i16::from_le_bytes(b));
+            saida.lock().unwrap().extend(block);
+        }
+    });
+    (Killed(child), pcm)
+}
+
+/// Qual de 150, 300 e 600 Hz domina, e quantos dB acima das outras duas.
+fn tom_dominante(pcm: &[i16]) -> (f64, f64) {
+    let energia = [150.0, 300.0, 600.0].map(|hz| (hz, goertzel(pcm, hz)));
+    let (hz, top) = energia
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let resto = energia
+        .iter()
+        .filter(|(h, _)| *h != hz)
+        .map(|(_, e)| *e)
+        .fold(0.0, f64::max);
+    (hz, db(top, resto))
+}
+
+/// Modificador de voz: um tom de 300 Hz no mic falso chega na sala a 600 Hz com +12, a
+/// 150 Hz com -12 e de volta a 300 Hz desligado. E o "Ouvir minha voz" devolve no fone o
+/// mesmo tom modificado.
+#[test]
+#[ignore = "precisa do PipeWire próprio: src/audio/bancada.sh"]
+fn bancada_modificador() {
+    let raiz = std::env::var("BANCADA_RAIZ").expect("rode por src/audio/bancada.sh");
+    let mut rig = Rig::new();
+    // Sem o caminho fone -> sala: o mic ouve só o tom, nunca o próprio retorno.
+    let loopback = rig.0[2].clone();
+    rig.unload(&loopback);
+    let tom = format!("{raiz}/tom300.wav");
+    // 1 s de 300 Hz a -20 dBFS de pico.
+    let pcm: Vec<f32> = (0..RATE as usize)
+        .map(|i| 0.1 * (std::f32::consts::TAU * 300.0 * i as f32 / RATE as f32).sin())
+        .collect();
+    write_wav(&tom, &pcm);
+    let mut p = prefs(NoiseLevel::Off);
+    (p.sensitivity, p.mic_gain) = (Sensitivity::Manual(MANUAL_MIN_DB), MicGain::Manual(0.0));
+    let tom_de = |pitch| VoiceFx {
+        pitch,
+        ..VoiceFx::default()
+    };
+    p.voice_fx = Some(tom_de(12));
+    let (engine, mut mic) = Engine::start(p).expect("start");
+    // Abre o mic e liga o retorno, como o motor de teste da aba.
+    engine.set_monitor(true);
+    let (_f, no_fone) = grava_pcm("bancada_fone.monitor");
+    thread::sleep(Duration::from_millis(500));
+    let mut rodada = |nome: &str| {
+        no_fone.lock().unwrap().clear();
+        while mic.try_recv().is_ok() {}
+        let _toca = Killed(
+            Command::new("paplay")
+                .args(["--device=bancada_sala", &tom])
+                .spawn()
+                .expect("paplay"),
+        );
+        let mut sala = vec![];
+        // O tom de 1 s, mais o meio segundo do retorno e folga.
+        let fim = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < fim {
+            match mic.try_recv() {
+                Ok(block) => sala.extend(block),
+                Err(_) => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        let fone = no_fone.lock().unwrap().clone();
+        let (na_sala, folga_sala) = tom_dominante(&sala);
+        let (no_retorno, folga_fone) = tom_dominante(&fone);
+        println!(
+            "BANCADA modificador {nome}: sala {na_sala} Hz ({folga_sala:+.1} dB sobre os \
+             outros), fone {no_retorno} Hz ({folga_fone:+.1} dB), sala rms {:.4}",
+            (sala.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / sala.len().max(1) as f64)
+                .sqrt()
+                / 32768.0
+        );
+        assert!(folga_sala > 20.0 && folga_fone > 20.0, "{nome}");
+        (na_sala, no_retorno)
+    };
+    assert_eq!(rodada("+12"), (600.0, 600.0));
+    engine.set_voice_fx(Some(tom_de(-12)));
+    assert_eq!(rodada("-12"), (150.0, 150.0));
+    engine.set_voice_fx(None);
+    assert_eq!(rodada("desligado"), (300.0, 300.0));
 }
 
 /// "Ouvir minha voz": o mic volta no fone uns 500 ms depois, no nível em que entrou, e só

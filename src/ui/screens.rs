@@ -61,7 +61,7 @@ fn input<'a>(
         .style(theme::field)
 }
 
-fn labeled<'a>(label: &'a str, field: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+pub(super) fn labeled<'a>(label: &'a str, field: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
     column![text(label).size(14).color(fg2()), field.into()]
         .spacing(6)
         .into()
@@ -340,7 +340,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         Tab::About => about_panel(m),
         Tab::Admin => super::admin::panel(m),
         Tab::Camera => camera_panel(m, config),
-        Tab::Experimental => experimental_panel(config),
+        Tab::Experimental => experimental_panel(m, config),
     };
     let close = button(container(icon(CLOSE, 16.0, fg2())).center(32))
         .padding(0)
@@ -450,7 +450,7 @@ fn title<'a>(content: &'a str) -> Element<'a, Msg> {
     text(content).size(20).font(theme::DISPLAY).into()
 }
 
-fn action<'a>(
+pub(super) fn action<'a>(
     label: impl text::IntoFragment<'a>,
     msg: impl Into<Option<Msg>>,
     style: fn(&Theme, button::Status) -> button::Style,
@@ -598,10 +598,19 @@ fn value_line<'a>(
     at_default: bool,
     control: Control,
 ) -> Element<'a, Msg> {
+    reset_line(help, value, (!at_default).then_some(Msg::Restore(control)))
+}
+
+/// O [`value_line`] com a mensagem do "Padrão" à mão; `None` deixa o botão parado.
+pub(super) fn reset_line<'a>(
+    help: Option<&'a str>,
+    value: String,
+    reset: Option<Msg>,
+) -> Element<'a, Msg> {
     let reset = button(text("Padrão").size(12.5))
         .padding([2, 8])
         .style(theme::ghost)
-        .on_press_maybe((!at_default).then_some(Msg::Restore(control)));
+        .on_press_maybe(reset);
     Row::new()
         .push(help.map(|h| text(h).size(13).color(fg2())))
         .push(space::horizontal())
@@ -668,20 +677,6 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     .text_size(14.4)
     .style(theme::pick)
     .menu_style(theme::pick_menu);
-    // Só sem call: o motor de teste é quem leva o mic pra saída.
-    let monitor = (m.call.is_none() && !matches!(m.probe, Probe::Failed)).then(|| {
-        column![
-            toggler(m.monitor)
-                .label("Ouvir minha voz")
-                .on_toggle(Msg::Monitor)
-                .size(20)
-                .text_size(14.4),
-            text("Use fone pra não dar microfonia. Sua voz volta meio segundo depois.")
-                .size(13)
-                .color(fg2()),
-        ]
-        .spacing(8)
-    });
     column![
         title("Voz"),
         device_field(
@@ -702,7 +697,7 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
         sensitivity(m, config),
         mic_gain(config),
     ]
-    .push(monitor)
+    .push(monitor(m))
     .push(volume_field(
         "Volume geral",
         None,
@@ -726,6 +721,25 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     ))
     .spacing(14)
     .into()
+}
+
+/// "Ouvir minha voz", na aba Voz e no modificador de voz. Só sem call: o motor de teste é
+/// quem leva o mic pra saída.
+pub(super) fn monitor(m: &Main) -> Option<Element<'_, Msg>> {
+    (m.call.is_none() && !matches!(m.probe, Probe::Failed)).then(|| {
+        column![
+            toggler(m.monitor)
+                .label("Ouvir minha voz")
+                .on_toggle(Msg::Monitor)
+                .size(20)
+                .text_size(14.4),
+            text("Use fone pra não dar microfonia. Sua voz volta meio segundo depois.")
+                .size(13)
+                .color(fg2()),
+        ]
+        .spacing(8)
+        .into()
+    })
 }
 
 /// Altura da faixa do medidor com o slider do limiar por cima.
@@ -958,7 +972,7 @@ fn appearance_panel(config: &Config) -> Element<'_, Msg> {
 
 /// O que ainda está em teste. Cada interruptor vem desligado; ligado, as opções da função
 /// aparecem embaixo dele.
-fn experimental_panel(config: &Config) -> Element<'_, Msg> {
+fn experimental_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let option = |label, on, msg: fn(bool) -> Msg, help| {
         column![
             toggler(on)
@@ -980,7 +994,8 @@ fn experimental_panel(config: &Config) -> Element<'_, Msg> {
             config.voice_fx_on,
             Msg::SetVoiceFx,
             "Muda o tom e põe efeitos na voz que os outros ouvem.",
-        ),
+        )
+        .push(super::voice_fx::panel(m, config)),
         option(
             "Overlay",
             config.overlay_on,

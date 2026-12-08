@@ -7,6 +7,7 @@ mod gate;
 mod gtcrn;
 mod mic;
 mod mixer;
+mod voice_fx;
 mod worker;
 
 use std::{
@@ -24,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use device::ToMono;
 use mixer::{Mixer, VoiceQueue};
-use worker::Command;
+pub use voice_fx::{ECHO_MS, PITCH_MAX, Preset, ROBOT_HZ, VoiceFx};
+// Fora do módulo só nos testes da interface, com o `Engine::fake`.
+pub(crate) use worker::Command;
 
 pub const RATE: u32 = 48_000;
 pub const FRAME: usize = 480;
@@ -121,6 +124,8 @@ pub struct AudioPrefs {
     pub noise: NoiseLevel,
     pub sensitivity: Sensitivity,
     pub mic_gain: MicGain,
+    /// Modificador de voz; `None` com o interruptor desligado.
+    pub voice_fx: Option<VoiceFx>,
     /// Slider de 0 a 100; ver [`gain`].
     pub master: u8,
     /// Nome da pessoa -> slider.
@@ -367,6 +372,11 @@ impl Engine {
         self.send(Command::Noise(level));
     }
 
+    /// Vale no bloco seguinte, na call e no "Ouvir minha voz". `None` desliga.
+    pub fn set_voice_fx(&self, fx: Option<VoiceFx>) {
+        self.send(Command::VoiceFx(fx));
+    }
+
     pub fn set_input(&self, name: Option<String>) {
         self.send(Command::Input(name));
     }
@@ -413,6 +423,16 @@ impl Engine {
             queue: queue.clone(),
         });
         VoiceSink { queue }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Motor sem thread, pros testes da interface: o receptor vê o que foi mandado pra ele.
+    pub(crate) fn fake() -> (Engine, mpsc::Receiver<Command>) {
+        let (commands, received) = mpsc::channel();
+        let meter = Meter::new();
+        (Engine { commands, meter }, received)
     }
 }
 

@@ -690,6 +690,7 @@ async fn bancada_ouve() {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     };
     for volta in 0..6 {
         let (engine, mic) = Engine::start(prefs.clone()).expect("motor");
@@ -809,6 +810,7 @@ async fn bancada_assistindo() {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     };
     let (engine, mic): (Engine, Receiver<Vec<i16>>) = Engine::start(prefs).expect("motor");
     let (call, mut events) = Call::join_with(
@@ -928,6 +930,7 @@ async fn bancada_camera() {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     };
     let client = cliente().await;
     // Outra pessoa transmitindo: a prévia e o Assistir seguem com a câmera assinada.
@@ -1061,6 +1064,7 @@ async fn bancada_avisos() {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     };
     let (engine, mic) = Engine::start(prefs).expect("motor");
     let (call, mut events) = Call::join_with(
@@ -1145,6 +1149,7 @@ async fn bancada_assiste_ram() {
         mic_gain: MicGain::Auto,
         master: 71,
         volumes: HashMap::new(),
+        voice_fx: None,
     };
     let (engine, mic): (Engine, Receiver<Vec<i16>>) = Engine::start(prefs).expect("motor");
     let (call, mut events) = Call::join_with(
