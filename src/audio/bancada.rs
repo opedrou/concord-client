@@ -1664,3 +1664,124 @@ async fn bancada_soundboard() {
     call.leave();
     evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
 }
+
+/// Chat da call nos dois sentidos, com o site local e o Chrome na sala de teste: o app manda
+/// pelo text stream `lk.chat` e o Chrome mostra a mensagem com o nome de quem mandou; o Chrome
+/// escreve e o app recebe uma vez só (o JSON do tópico antigo, que o site manda junto, não
+/// repete). Uso, com o `npm run dev` do site:
+/// `CONCORD_URL=... CONCORD_USER=... CONCORD_PASS=... CONCORD_ROOM=... CONCORD_BANCADA=...
+/// src/audio/bancada.sh bancada_chat_call`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "precisa do PipeWire próprio e do site local: src/audio/bancada.sh"]
+async fn bancada_chat_call() {
+    use crate::api::{Client, Secret};
+    use crate::call::{Call, Event};
+    use std::io::{BufRead, BufReader, Write};
+
+    let raiz = std::env::var("BANCADA_RAIZ").expect("rode por src/audio/bancada.sh");
+    let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("faltou {n}"));
+    let out = std::env::var("OUT").unwrap_or_else(|_| raiz.clone());
+    let base = var("CONCORD_URL");
+    let cookie = Client::new(&base, None)
+        .login(&var("CONCORD_USER"), &Secret(var("CONCORD_PASS")))
+        .await
+        .expect("login");
+    let client = Client::new(&base, Some(cookie));
+    let run = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+
+    let _rig = Rig::new();
+    let (engine, mic) = Engine::start(prefs(NoiseLevel::Off)).expect("start");
+    let (call, mut events) = Call::join(
+        client.clone(),
+        var("CONCORD_ROOM"),
+        "bancada-chat".into(),
+        engine.clone(),
+        mic,
+        true,
+    );
+    evento(&mut events, |e| matches!(e, Event::Connected)).await;
+
+    let mut web = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/audio/chat-call.mjs"
+        ))
+        .env("OUT", &out)
+        .env("RUN", &run)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("node");
+    let mut ordem = web.stdin.take().unwrap();
+    let saida = web.stdout.take().unwrap();
+    let (tx, mut linhas) = tokio::sync::mpsc::unbounded_channel();
+    thread::spawn(move || {
+        for linha in BufReader::new(saida).lines().map_while(Result::ok) {
+            println!("{linha}");
+            let _ = tx.send(linha);
+        }
+    });
+    web_diz(&mut linhas, "WEB NA SALA").await;
+
+    // O stream não fica guardado pra quem chega depois: espera o Chrome estar na sala.
+    evento(
+        &mut events,
+        |e| matches!(e, Event::Participants(l) if l.iter().any(|p| !p.is_local)),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // App -> site.
+    writeln!(ordem, "ouvir").unwrap();
+    call.send_chat(uuid::Uuid::new_v4().to_string(), format!("app-1 {run}"));
+    let viu = web_diz(&mut linhas, "WEB VIU").await;
+    println!("CHAT app -> site: {viu}");
+    assert!(
+        viu.contains(&format!("\"nome\":\"{}\"", var("CONCORD_USER"))),
+        "{viu}"
+    );
+
+    // Site -> app: uma vez só, com nome, hora e id.
+    writeln!(ordem, "falar").unwrap();
+    let Event::Chat(linha) = evento(
+        &mut events,
+        |e| matches!(e, Event::Chat(l) if l.text == format!("web-1 {run}")),
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    web_diz(&mut linhas, "WEB ENVIOU").await;
+    let agora = chrono::Utc::now().timestamp_millis();
+    println!(
+        "CHAT site -> app: de {:?}, id {}, {} ms atrás",
+        linha.from,
+        linha.id,
+        agora - linha.at
+    );
+    assert_eq!(linha.from, var("CONCORD_USER"));
+    assert!(
+        (0..60_000).contains(&(agora - linha.at)),
+        "hora {}",
+        linha.at
+    );
+    assert!(!linha.id.is_empty());
+    // O JSON antigo que o site manda junto não pode virar uma segunda mensagem.
+    let mais = tokio::time::timeout(Duration::from_secs(3), async {
+        evento(
+            &mut events,
+            |e| matches!(e, Event::Chat(l) if l.text == format!("web-1 {run}")),
+        )
+        .await
+    })
+    .await;
+    assert!(mais.is_err(), "a mensagem chegou duas vezes");
+    println!("CHAT: uma cópia só");
+
+    writeln!(ordem, "fim").unwrap();
+    web_diz(&mut linhas, "WEB OK").await;
+    drop(ordem);
+    assert!(web.wait().unwrap().success());
+    call.leave();
+    evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
+}

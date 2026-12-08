@@ -5,10 +5,12 @@ mod chat;
 mod drawn;
 mod members;
 mod people;
+mod profile;
 mod screens;
 mod sidebar;
 mod sounds;
 mod stage;
+mod talk;
 pub mod theme;
 mod voice;
 
@@ -243,6 +245,8 @@ struct Main {
     mentions: HashMap<i64, u32>,
     /// Aba Soundboard das configurações.
     library: board::Library,
+    /// Aba Perfil das configurações.
+    profile: profile::Profile,
 }
 
 /// Slider da aba Voz com botão "Padrão".
@@ -261,6 +265,7 @@ pub enum Tab {
     Notifications,
     Soundboard,
     About,
+    Profile,
 }
 
 #[derive(Clone, Debug)]
@@ -436,6 +441,10 @@ pub enum Msg {
     Soundboard(board::Msg),
     /// Aba Soundboard das configurações: subir e apagar.
     SoundLibrary(board::Lib),
+    /// Aba Perfil das configurações: foto e senha.
+    Profile(profile::Msg),
+    /// Chat da call.
+    Talk(talk::Msg),
 }
 
 /// O que a pessoa fez, pro log: cliques e escolhas, nunca texto digitado nem título de
@@ -513,6 +522,8 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::Member(msg) => return members::action(msg),
         Msg::Soundboard(msg) => return board::action(msg),
         Msg::SoundLibrary(msg) => return board::library_action(msg),
+        Msg::Profile(msg) => return profile::action(msg),
+        Msg::Talk(msg) => return talk::action(msg),
         _ => return None,
     })
 }
@@ -572,13 +583,12 @@ fn command(cmd: crate::instance::Command) -> Msg {
     }
 }
 
-/// Chave da assinatura das notificações: servidor e conta. O cliente vai junto, mas não muda
-/// enquanto os dois não mudam.
+/// Chave da assinatura das notificações: servidor, conta e a sessão do cliente.
 struct Inbox(Client, String, i64);
 
 impl Hash for Inbox {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (&self.1, self.2).hash(state);
+        (&self.1, self.2, self.0.session_key()).hash(state);
     }
 }
 
@@ -998,6 +1008,14 @@ impl App {
                 Screen::Main(m) => board::library(m, msg),
                 _ => Task::none(),
             },
+            Msg::Talk(msg) => match &mut self.screen {
+                Screen::Main(m) => talk::update(m, msg),
+                _ => Task::none(),
+            },
+            Msg::Profile(msg) => match &mut self.screen {
+                Screen::Main(m) => profile::update(m, msg),
+                _ => Task::none(),
+            },
             Msg::Frame(now) => {
                 if let Some(call) = self.call_mut() {
                     call.tick(now);
@@ -1016,6 +1034,7 @@ impl App {
                     call.share_panel = false;
                     call.share_menu = false;
                     call.board.open = false;
+                    call.talk.open = false;
                 }
                 Task::none()
             }
@@ -1070,6 +1089,7 @@ impl App {
                 call.share_menu = false;
                 call.volume_panel = None;
                 call.board.open = false;
+                call.talk.open = false;
                 read_sources(call)
             }
             Msg::ShareSources(sources) => {
@@ -1858,6 +1878,7 @@ impl App {
             call.share_menu = false;
             call.people = None;
             call.board.open = false;
+            call.talk.open = false;
         }
     }
 
@@ -1974,6 +1995,12 @@ impl App {
                 return self.soundboard(board::Msg::Heard(id, by, sound));
             }
             call::Event::SoundStop => return self.soundboard(board::Msg::Stopped(id)),
+            call::Event::Chat(line) => {
+                return match &mut self.screen {
+                    Screen::Main(m) => talk::update(m, talk::Msg::Heard(id, line)),
+                    _ => Task::none(),
+                };
+            }
             call::Event::Ended(end) => return self.call_ended(end),
         }
         Task::none()
@@ -2305,6 +2332,7 @@ impl App {
             online: HashSet::new(),
             mentions: HashMap::new(),
             library: board::Library::default(),
+            profile: profile::Profile::default(),
         };
         let avatars = main.fetch_avatars();
         let fresh = main.refresh();
@@ -3990,6 +4018,164 @@ mod tests {
         assert_eq!(aviso(&mut a), None, "parar tira o aviso");
     }
 
+    fn fala(id: &str, from: &str, at: i64, text: &str) -> crate::talk::Line {
+        crate::talk::Line {
+            id: id.into(),
+            identity: format!("{from}__1"),
+            from: from.into(),
+            at,
+            text: text.into(),
+            mine: false,
+        }
+    }
+
+    #[test]
+    fn chat_da_call_conta_nao_lidas_ignora_repetida_e_fecha_os_outros_paineis() {
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let ouve = |a: &mut App, id, line| a.update(Msg::CallEvent(id, call::Event::Chat(line)));
+        let _ = ouve(&mut a, id, fala("m1", "Ana", 1, "oi"));
+        let _ = ouve(&mut a, id, fala("m1", "Ana", 1, "oi"));
+        assert_eq!(call_of(&mut a).talk.unread, 1, "repetida do JSON antigo");
+        let _ = ouve(&mut a, id + 1, fala("m2", "Ana", 2, "de outra call"));
+        assert_eq!(call_of(&mut a).talk.unread, 1);
+
+        let _ = a.update(Msg::Soundboard(board::Msg::Open));
+        let t = a.update(Msg::Talk(talk::Msg::Open));
+        assert_eq!(t.units(), 1, "foca o campo");
+        let call = call_of(&mut a);
+        assert!(call.talk.open && !call.board.open && call.menu_open());
+        assert_eq!(call.talk.unread, 0, "abrir lê");
+        let _ = ouve(&mut a, id, fala("m3", "Ana", 3, "aberto"));
+        assert_eq!(call_of(&mut a).talk.unread, 0);
+
+        let _ = a.update(Msg::Soundboard(board::Msg::Open));
+        assert!(!call_of(&mut a).talk.open, "um painel por vez");
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        let _ = a.update(Msg::CloseVolume);
+        assert!(!call_of(&mut a).talk.open, "clicar fora fecha");
+    }
+
+    #[test]
+    fn chat_da_call_sem_sala_guarda_o_texto_no_campo() {
+        let mut a = in_call(&["Ana"]);
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        let _ = a.update(Msg::Talk(talk::Msg::Draft("oi".into())));
+        let _ = a.update(Msg::Talk(talk::Msg::Send));
+        assert_eq!(call_of(&mut a).talk.draft(), "oi", "a sala ainda não abriu");
+    }
+
+    /// Mensagem comprida quebra dentro do painel, e o painel tem o campo e o Enviar.
+    #[test]
+    fn chat_da_call_quebra_a_mensagem_dentro_do_painel() {
+        use iced_test::selector::Candidate;
+
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let longa = "palavra ".repeat(60);
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Chat(fala("m1", "Ana", 1_700_000_000_000, longa.trim())),
+        ));
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        let mut ui = simulador(&a);
+        let titulo = ui.find("Chat da call").expect("título do painel").bounds();
+        let enviar = ui.find("Enviar").expect("Enviar").bounds();
+        let texto = ui
+            .find(move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content.starts_with("palavra palavra") => Some(bounds),
+                _ => None,
+            })
+            .expect("mensagem");
+        assert!(
+            texto.width <= 340.0 && texto.x >= titulo.x - 1.0,
+            "{texto:?}"
+        );
+        assert!(enviar.y > texto.y, "o campo fica embaixo da lista");
+        assert!(enviar.x > titulo.x && enviar.x < titulo.x + 340.0 + 28.0);
+    }
+
+    fn perfil(a: &mut App) -> &mut profile::Profile {
+        &mut main_of(a).profile
+    }
+
+    #[test]
+    fn perfil_foto_nova_troca_o_caminho_e_busca_a_imagem() {
+        let mut a = main_app();
+        let t = a.update(Msg::Profile(profile::Msg::PickPhoto));
+        assert_eq!(t.units(), 1, "abre o seletor");
+        let t = a.update(Msg::Profile(profile::Msg::PickPhoto));
+        assert_eq!(t.units(), 0, "enquanto sobe, outro clique não faz nada");
+        let _ = a.update(Msg::Profile(profile::Msg::Photo(
+            Err("Sem conexão.".into()),
+        )));
+        assert_eq!(perfil(&mut a).photo_error(), Some("Sem conexão."));
+
+        let nome = main_of(&mut a).user.username.clone();
+        let _ = a.update(Msg::Profile(profile::Msg::PickPhoto));
+        let t = a.update(Msg::Profile(profile::Msg::Photo(Ok(
+            "/api/avatars/1?v=nova.jpg".into(),
+        ))));
+        assert_eq!(t.units(), 1, "baixa a foto nova");
+        let m = main_of(&mut a);
+        assert_eq!(m.avatar_paths[&nome], "/api/avatars/1?v=nova.jpg");
+        assert_eq!(
+            m.user.avatar_url.as_deref(),
+            Some("/api/avatars/1?v=nova.jpg")
+        );
+        assert!(m.requested.contains("/api/avatars/1?v=nova.jpg"));
+    }
+
+    #[test]
+    fn perfil_senha_confere_antes_de_mandar_e_guarda_o_cookie_novo() {
+        use crate::api::PasswordError;
+        let mut a = main_app();
+        let digita = |a: &mut App, atual: &str, nova: &str, conf: &str| {
+            let _ = a.update(Msg::Profile(profile::Msg::Current(Secret(atual.into()))));
+            let _ = a.update(Msg::Profile(profile::Msg::New(Secret(nova.into()))));
+            let _ = a.update(Msg::Profile(profile::Msg::Confirm(Secret(conf.into()))));
+            a.update(Msg::Profile(profile::Msg::Submit))
+        };
+        let t = digita(&mut a, "velha", "", "");
+        assert_eq!(t.units(), 0);
+        assert_eq!(perfil(&mut a).error(), Some("Preencha os três campos."));
+        let t = digita(&mut a, "velha", "uma senha nova longa", "outra coisa");
+        assert_eq!(t.units(), 0);
+        assert_eq!(
+            perfil(&mut a).error(),
+            Some("A confirmação não bate com a nova senha.")
+        );
+        let t = digita(
+            &mut a,
+            "velha",
+            "uma senha nova longa",
+            "uma senha nova longa",
+        );
+        assert_eq!(t.units(), 1, "manda ao servidor");
+        let t = a.update(Msg::Profile(profile::Msg::Submit));
+        assert_eq!(t.units(), 0, "enquanto espera, não manda de novo");
+
+        let motivo = "A senha tem que ter pelo menos 12 caracteres.";
+        let _ = a.update(Msg::Profile(profile::Msg::Changed(Err(
+            PasswordError::Rejected(motivo.into()),
+        ))));
+        assert_eq!(perfil(&mut a).error(), Some(motivo), "o erro do servidor");
+
+        let antes = main_of(&mut a).client.session_key();
+        let t = a.update(Msg::Profile(profile::Msg::Changed(Ok(Some(Secret(
+            "session=novo".into(),
+        ))))));
+        assert_eq!(t.units(), 1, "cookie novo vai pro cofre");
+        assert_ne!(main_of(&mut a).client.session_key(), antes);
+        let p = perfil(&mut a);
+        assert!(
+            p.is_done() && p.error().is_none() && p.is_blank(),
+            "campos limpos"
+        );
+    }
+
     #[test]
     fn soundboard_nas_configuracoes_busca_ao_abrir_e_apagar_pergunta() {
         let mut a = main_app();
@@ -4833,6 +5019,7 @@ mod tests {
         for (tab, nome) in [
             (Tab::Server, "config-servidor"),
             (Tab::Account, "config-conta"),
+            (Tab::Profile, "config-perfil"),
             (Tab::Voice, "config-voz"),
             (Tab::Notifications, "config-notificacoes"),
             (Tab::About, "config-sobre"),
@@ -4863,6 +5050,29 @@ mod tests {
         let _ = a.update(Msg::SoundLibrary(board::Lib::Uploaded(erro)));
         print(&a, "config-soundboard-apagar");
         main_of(&mut a).user.is_admin = true;
+
+        // Perfil: foto trocada, e senha recusada e aceita.
+        let _ = a.update(Msg::OpenSettings(Tab::Profile));
+        let _ = a.update(Msg::Profile(profile::Msg::Photo(Err(
+            "Formato não aceito: use JPG, PNG, WebP ou GIF.".into(),
+        ))));
+        let _ = a.update(Msg::Profile(profile::Msg::Current(Secret("atual".into()))));
+        let _ = a.update(Msg::Profile(profile::Msg::New(Secret("curta".into()))));
+        let _ = a.update(Msg::Profile(profile::Msg::Confirm(Secret("curta".into()))));
+        let _ = a.update(Msg::Profile(profile::Msg::Changed(Err(
+            crate::api::PasswordError::Rejected(
+                "A senha tem que ter pelo menos 12 caracteres.".into(),
+            ),
+        ))));
+        print(&a, "config-perfil-erros");
+        let _ = a.update(Msg::Profile(profile::Msg::Show));
+        print(&a, "config-perfil-senha-visivel");
+        let _ = a.update(Msg::Profile(profile::Msg::Changed(Ok(None))));
+        let _ = a.update(Msg::Profile(profile::Msg::Photo(Ok(
+            "/api/avatars/1?v=a.jpg".into(),
+        ))));
+        print(&a, "config-perfil-pronto");
+        main_of(&mut a).settings = None;
 
         // Linha do "Procurar atualização": baixando (botão parado), pronta e erro.
         main_of(&mut a).settings = Some(Tab::About);
@@ -5080,6 +5290,47 @@ mod tests {
         print(&a, "palco-soundboard-erro");
         let _ = a.update(Msg::CloseVolume);
         print(&a, "palco-soundboard-aviso");
+
+        // Chat da call: vazio, com conversa e com mensagem comprida, e a barra com não lida.
+        let _ = a.update(Msg::CloseVolume);
+        let fala = |id: &str, from: &str, at: i64, text: &str| crate::talk::Line {
+            id: id.into(),
+            identity: format!("{from}__1"),
+            from: from.into(),
+            at,
+            text: text.into(),
+            mine: false,
+        };
+        let dia = 1_700_000_000_000;
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Chat(fala("m0", "Ana", dia, "Alguém viu o link da reunião?")),
+        ));
+        print(&a, "palco-chat-nao-lida");
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        print(&a, "palco-chat-uma");
+        for (i, (quem, texto)) in [
+            ("Ana", "Tá no canal geral, fixado lá em cima."),
+            (
+                "Zé da Silva",
+                "Achei, valeu! https://exemplo.com/reuniao/2026/12/07/planejamento-trimestral",
+            ),
+            ("Zé da Silva", "Já abro a transmissão da tela."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let linha = fala(
+                &format!("m{}", i + 1),
+                quem,
+                dia + 60_000 * (i as i64 + 1),
+                texto,
+            );
+            let _ = a.update(Msg::CallEvent(id, call::Event::Chat(linha)));
+        }
+        let _ = a.update(Msg::Talk(talk::Msg::Draft("Beleza, entrando".into())));
+        print(&a, "palco-chat-conversa");
+        let _ = a.update(Msg::CloseVolume);
         let _ = a.update(Msg::OpenVolume("Ana".into()));
         a.config.volumes.insert("Ana".into(), 40);
         a.config.volumes.insert(Config::soundboard_key("Ana"), 0);

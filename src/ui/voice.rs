@@ -10,6 +10,7 @@ use iced::{Point, Size};
 use super::board::Board;
 use super::drawn;
 use super::sounds::Cues;
+use super::talk::Talk;
 use crate::api::{self, Participant};
 use crate::audio::{Engine, Meter, MicFrames};
 use crate::call::{Call, End, Live};
@@ -139,6 +140,8 @@ pub struct ActiveCall {
     pub people: Option<super::people::Panel>,
     /// Painel, sons baixados e aviso da soundboard.
     pub board: Board,
+    /// Painel e mensagens do chat da call.
+    pub talk: Talk,
 }
 
 /// Como a transmissão assistida aparece, como no site.
@@ -197,6 +200,7 @@ impl ActiveCall {
             volume_at: Point::ORIGIN,
             people: None,
             board: Board::default(),
+            talk: Talk::default(),
         }
     }
 
@@ -249,6 +253,7 @@ impl ActiveCall {
             || self.share_menu
             || self.people.is_some()
             || self.board.open
+            || self.talk.open
             || matches!(self.share, share::State::Choosing | share::State::Failed)
     }
 
@@ -259,6 +264,7 @@ impl ActiveCall {
             || self.share_menu
             || self.people.is_some()
             || self.board.open
+            || self.talk.open
     }
 
     pub fn attach(&mut self, call: Call, engine: Engine) {

@@ -12,7 +12,7 @@ use super::sidebar::{
 };
 use super::theme::{self, ACCENT, ACCENT2, BG, BG2, BORDER, BORDER2, DANGER, FG, FG2, GREEN, IDLE};
 use super::voice::{self, ActiveCall, GAP, Status};
-use super::{Main, Msg, avatar, board, people};
+use super::{Main, Msg, avatar, board, people, talk};
 use crate::call::{Live, MAX_ATTEMPTS};
 use crate::config::{Config, SCREEN as SCREEN_KEY, VOLUME_PADRAO};
 use crate::share::{Quality, Source, State};
@@ -21,6 +21,7 @@ const ALERT: &[u8] = include_bytes!("../../assets/icons/alert-triangle.svg").as_
 const VIDEO: &[u8] = include_bytes!("../../assets/icons/video.svg").as_slice();
 const MAXIMIZE: &[u8] = include_bytes!("../../assets/icons/maximize.svg").as_slice();
 const MUSIC: &[u8] = include_bytes!("../../assets/icons/music.svg").as_slice();
+const MESSAGE: &[u8] = include_bytes!("../../assets/icons/message.svg").as_slice();
 
 /// Largura fixa e altura aproximada do painel de volume, pra centrar no tile.
 const PANEL: Size = Size::new(320.0, 104.0);
@@ -113,6 +114,7 @@ fn overlays<'a>(
     };
     layers.extend(people::card(m, call).map(above_bar));
     layers.extend(board::card(call).map(above_bar));
+    layers.extend(talk::card(m, call).map(above_bar));
     // O aviso não pega clique: o que está embaixo dele segue clicável.
     layers.extend(board::notice(call).map(|line| {
         container(line)
@@ -642,6 +644,27 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
         .style(theme::bar_toggle(open))
         .on_press(Msg::Soundboard(board::Msg::Open));
     let sounds = tipped(sounds.into(), "Soundboard");
+    let talking = call.talk.open;
+    let unread = call.talk.unread;
+    let glyph = if talking {
+        ACCENT2
+    } else if unread > 0 {
+        IDLE
+    } else {
+        FG2
+    };
+    let chat = button(container(icon(MESSAGE, 20.0, glyph)).center(46))
+        .padding(0)
+        .style(theme::bar_toggle(talking))
+        .on_press(Msg::Talk(talk::Msg::Open));
+    let chat = tipped(
+        chat.into(),
+        match unread {
+            0 => "Chat da call".to_owned(),
+            1 => "Chat da call: 1 mensagem nova".to_owned(),
+            n => format!("Chat da call: {n} mensagens novas"),
+        },
+    );
     let separator = container(space())
         .width(1)
         .height(28)
@@ -676,7 +699,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, compact: bool) -> Element<'
     };
 
     container(
-        row![mic, ears, screen, sounds, invite]
+        row![mic, ears, screen, sounds, chat, invite]
             .push((!compact).then_some(separator))
             .push(leave)
             .spacing(if compact { 4 } else { 8 })

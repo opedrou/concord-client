@@ -13,7 +13,7 @@ const MAX_AVATAR: usize = 5 * 1024 * 1024;
 const MAX_SOUND: usize = 1024 * 1024;
 
 /// Senha ou cookie. O `Debug` não mostra o valor, pra nunca cair em log.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Secret(pub String);
 
 impl fmt::Debug for Secret {
@@ -533,6 +533,62 @@ impl Client {
         check(resp.map_err(|_| Error::Offline)?).map(drop)
     }
 
+    /// Foto de perfil: `jpeg` já reduzido e `color` (`#rrggbb`) calculada aqui, no mesmo
+    /// multipart que o site manda. Devolve o caminho novo do avatar.
+    pub async fn upload_avatar(&self, jpeg: Vec<u8>, color: &str) -> Result<String, Error> {
+        let (type_, body) = multipart(&jpeg, color);
+        let url = format!("{}/api/avatars", self.base);
+        let req = self
+            .authed(self.http.post(url))
+            .header(header::CONTENT_TYPE, type_)
+            .body(body);
+        let resp = req.send().await.map_err(|_| Error::Offline)?;
+        let status = resp.status();
+        classify_avatar(status, &read_limited(resp, MAX_JSON).await?)
+    }
+
+    /// Troca a própria senha. O servidor derruba os cookies antigos e reemite o desta
+    /// sessão: devolve o novo, que tem de ir pro cofre.
+    pub async fn change_password(
+        &self,
+        current: &Secret,
+        new: &Secret,
+        confirm: &Secret,
+    ) -> Result<Option<Secret>, PasswordError> {
+        let url = format!("{}/api/auth/change-password", self.base);
+        let req = self.authed(self.http.post(url)).json(&json!({
+            "currentPassword": current.0,
+            "newPassword": new.0,
+            "confirmPassword": confirm.0,
+        }));
+        let resp = req
+            .send()
+            .await
+            .map_err(|_| PasswordError::Other(Error::Offline))?;
+        let (status, cookie) = (resp.status(), session_cookie(resp.headers()));
+        let body = read_limited(resp, MAX_JSON)
+            .await
+            .map_err(PasswordError::Other)?;
+        classify_password(status, &body).map(|()| cookie)
+    }
+
+    /// Muda quando o cookie muda: as assinaturas de tempo real recomeçam com o novo.
+    pub fn session_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.cookie.as_ref().map(|c| &c.0).hash(&mut h);
+        h.finish()
+    }
+
+    /// O mesmo cliente com outro cookie, depois da troca de senha.
+    #[must_use]
+    pub fn with_cookie(&self, cookie: Secret) -> Self {
+        Self {
+            cookie: Some(cookie),
+            ..self.clone()
+        }
+    }
+
     /// SSE do canal, já com a resposta 200: a partir daqui o servidor entrega os eventos.
     pub async fn message_stream(&self, channel: i64) -> Result<Response, Error> {
         self.event_stream(&format!("/api/channels/{channel}/messages/stream"))
@@ -648,6 +704,90 @@ fn classify_sound(status: StatusCode, body: &[u8]) -> Result<Sound, Error> {
         },
         StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
         s => Err(Error::Server(s.as_u16())),
+    }
+}
+
+/// Por que a troca de senha não passou.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PasswordError {
+    /// O servidor recusou, com o motivo em português.
+    Rejected(String),
+    Other(Error),
+}
+
+/// Corpo multipart com a foto (`avatar`) e a cor (`color`), e o `Content-Type` dele.
+fn multipart(jpeg: &[u8], color: &str) -> (String, Vec<u8>) {
+    let boundary = format!("concord{}", uuid::Uuid::new_v4().simple());
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; \
+         filename=\"avatar.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(jpeg);
+    body.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"color\"\r\n\r\n\
+             {color}\r\n--{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+/// Upload de avatar: 200 traz `avatarUrl`; `invalid_format` vira `Unsupported` e 413 fica
+/// como `Server(413)`.
+fn classify_avatar(status: StatusCode, body: &[u8]) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Ok_ {
+        avatar_url: String,
+    }
+    match status {
+        s if s.is_success() => serde_json::from_slice::<Ok_>(body)
+            .map(|b| b.avatar_url)
+            .map_err(|_| Error::NotConcord),
+        StatusCode::BAD_REQUEST => match error_code(body).as_deref() {
+            Some("invalid_format") => Err(Error::Unsupported),
+            _ => Err(Error::Server(400)),
+        },
+        StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
+        s => Err(Error::Server(s.as_u16())),
+    }
+}
+
+fn error_code(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Body {
+        error: String,
+    }
+    serde_json::from_slice::<Body>(body).ok().map(|b| b.error)
+}
+
+/// Troca de senha: os 400 e o 401 do servidor viram frase. `reason` já vem em português.
+fn classify_password(status: StatusCode, body: &[u8]) -> Result<(), PasswordError> {
+    #[derive(Deserialize)]
+    struct Body {
+        error: String,
+        reason: Option<String>,
+    }
+    if status.is_success() {
+        return Ok(());
+    }
+    let rejected = |s: &str| Err(PasswordError::Rejected(s.to_owned()));
+    match serde_json::from_slice::<Body>(body) {
+        Ok(b) => match (b.error.as_str(), b.reason) {
+            ("wrong_password", _) => rejected("Senha atual incorreta."),
+            ("password_mismatch", _) => rejected("A confirmação não bate com a nova senha."),
+            ("password_too_short" | "password_too_weak", Some(reason)) => {
+                Err(PasswordError::Rejected(reason))
+            }
+            ("password_too_short", None) => rejected("A nova senha é curta demais."),
+            ("password_too_weak", None) => rejected("A nova senha é fraca demais."),
+            ("invalid_body", _) => rejected("Preencha os três campos."),
+            ("not_authenticated", _) => Err(PasswordError::Other(Error::Unauthorized)),
+            _ => Err(PasswordError::Other(Error::Server(status.as_u16()))),
+        },
+        Err(_) => Err(PasswordError::Other(Error::Server(status.as_u16()))),
     }
 }
 
@@ -969,5 +1109,63 @@ mod tests {
         logado.presence().await.unwrap();
         assert!(!logado.members().await.unwrap().is_empty());
         logado.logout().await.unwrap();
+    }
+
+    #[test]
+    fn senha_traduz_os_erros_do_servidor_e_avatar_pega_a_url() {
+        let erro = |status, body: &[u8]| classify_password(status, body).unwrap_err();
+        let rej = |t: &str| PasswordError::Rejected(t.to_owned());
+        assert_eq!(classify_password(StatusCode::OK, br#"{"ok":true}"#), Ok(()));
+        assert_eq!(
+            erro(StatusCode::UNAUTHORIZED, br#"{"error":"wrong_password"}"#),
+            rej("Senha atual incorreta.")
+        );
+        assert_eq!(
+            erro(StatusCode::BAD_REQUEST, br#"{"error":"password_mismatch"}"#),
+            rej("A confirmação não bate com a nova senha.")
+        );
+        assert_eq!(
+            erro(
+                StatusCode::BAD_REQUEST,
+                br#"{"error":"password_too_weak","reason":"Senha comum demais."}"#
+            ),
+            rej("Senha comum demais.")
+        );
+        assert_eq!(
+            erro(
+                StatusCode::UNAUTHORIZED,
+                br#"{"error":"not_authenticated"}"#
+            ),
+            PasswordError::Other(Error::Unauthorized)
+        );
+        assert_eq!(
+            erro(StatusCode::BAD_GATEWAY, b"<html>"),
+            PasswordError::Other(Error::Server(502))
+        );
+        let ok = br##"{"avatarUrl":"/api/avatars/3?v=a.jpg","avatarColor":"#aabbcc"}"##;
+        assert_eq!(
+            classify_avatar(StatusCode::OK, ok).as_deref(),
+            Ok("/api/avatars/3?v=a.jpg")
+        );
+        assert_eq!(
+            classify_avatar(StatusCode::BAD_REQUEST, br#"{"error":"invalid_format"}"#),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(
+            classify_avatar(StatusCode::PAYLOAD_TOO_LARGE, b""),
+            Err(Error::Server(413))
+        );
+    }
+
+    #[test]
+    fn multipart_do_avatar_leva_foto_e_cor_nos_campos_do_site() {
+        let (tipo, corpo) = multipart(&[0xff, 0xd8, 7], "#aabbcc");
+        let boundary = tipo.strip_prefix("multipart/form-data; boundary=").unwrap();
+        let texto = String::from_utf8_lossy(&corpo);
+        assert!(texto.starts_with(&format!("--{boundary}\r\n")));
+        assert!(texto.contains("name=\"avatar\"; filename=\"avatar.jpg\""));
+        assert!(texto.contains("name=\"color\"\r\n\r\n#aabbcc\r\n"));
+        assert!(texto.ends_with(&format!("--{boundary}--\r\n")));
+        assert!(corpo.windows(3).any(|w| w == [0xff, 0xd8, 7]));
     }
 }
