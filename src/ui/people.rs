@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length, Task};
 
 use super::sidebar::{CLOSE, icon};
 use super::stage::floating;
-use super::theme::{self, BORDER, DANGER, FG, FG2, FG3, GREEN, IDLE};
+use super::theme::{self, edge, fg, fg2, fg3, green, idle, red};
 use super::voice::ActiveCall;
 use super::{Main, Msg as App, avatar};
 use crate::api::{Error, Member};
@@ -177,7 +177,7 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
         .filter(|p| p.username != m.user.username)
         .collect();
 
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(App::CloseVolume);
@@ -191,12 +191,12 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
     .align_y(Alignment::Center);
     let hint = text("Quem estiver com o Concord aberto recebe um aviso pra entrar nesta call.")
         .size(12.5)
-        .color(FG2);
+        .color(fg2());
 
     let list: Element<'a, App> = if others.is_empty() {
         text("Não tem mais ninguém na lista.")
             .size(13.5)
-            .color(FG2)
+            .color(fg2())
             .into()
     } else {
         let height = (others.len() as f32 * ROW).min(LIST);
@@ -208,17 +208,21 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
     };
 
     let status: Element<'a, App> = match &panel.state {
-        State::Done(line) => text(line).size(13).color(GREEN).width(Length::Fill).into(),
-        State::Failed(line) => text(line).size(13).color(DANGER).width(Length::Fill).into(),
+        State::Done(line) => text(line)
+            .size(13)
+            .color(green())
+            .width(Length::Fill)
+            .into(),
+        State::Failed(line) => text(line).size(13).color(red()).width(Length::Fill).into(),
         _ if panel.full() => text(format!("Limite de {MAX} pessoas"))
             .size(13)
-            .color(IDLE)
+            .color(idle())
             .width(Length::Fill)
             .into(),
         _ if panel.picked.is_empty() => space().width(Length::Fill).into(),
         _ => text(format!("{} de {MAX}", panel.picked.len()))
             .size(13)
-            .color(FG2)
+            .color(fg2())
             .width(Length::Fill)
             .into(),
     };
@@ -239,7 +243,7 @@ pub fn card<'a>(m: &'a Main, call: &'a ActiveCall) -> Option<Element<'a, App>> {
         container(column![head, hint, list, foot].spacing(10))
             .width(WIDTH)
             .padding(14)
-            .style(floating(BORDER))
+            .style(floating(edge()))
             .into(),
     )
 }
@@ -251,7 +255,7 @@ fn member_row<'a>(m: &'a Main, panel: &Panel, p: &'a Member) -> Element<'a, App>
     let name = text(&p.username)
         .size(14)
         .font(theme::MEDIUM)
-        .color(if enabled || on { FG } else { FG3 })
+        .color(if enabled || on { fg() } else { fg3() })
         .wrapping(Wrapping::None);
     let line = row![
         avatar::view(&p.username, m.avatar(&p.username), FACE),

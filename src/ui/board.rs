@@ -14,7 +14,7 @@ use iced::{Alignment, Element, Length, Task};
 
 use super::sidebar::{CLOSE, icon, tipped};
 use super::stage::floating;
-use super::theme::{self, BORDER, DANGER, FG, FG2, IDLE};
+use super::theme::{self, edge, fg, fg2, idle, red};
 use super::voice::ActiveCall;
 use super::{Main, Msg as App, Probe};
 use crate::api::{Client, Error, Sound, User};
@@ -728,7 +728,7 @@ pub fn notice(call: &ActiveCall) -> Option<Element<'_, App>> {
     let panel = call.board.open || call.people.is_some() || call.talk.open;
     let line = call.board.notice.as_deref().filter(|_| !panel)?;
     Some(
-        container(text(line).size(13.5).font(theme::SEMIBOLD).color(IDLE))
+        container(text(line).size(13.5).font(theme::SEMIBOLD).color(idle()))
             .padding([7, 14])
             .style(theme::tooltip)
             .into(),
@@ -746,7 +746,7 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
         .style(theme::danger)
         .on_press(App::Soundboard(Msg::Stop));
     let stop = tipped(stop.into(), "Parar o som que está tocando, pra todo mundo");
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(App::CloseVolume);
@@ -761,7 +761,7 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let hint = |line: &'static str| text(line).size(13).color(FG2).into();
+    let hint = |line: &'static str| text(line).size(13).color(fg2()).into();
     let body: Element<'_, App> = match &board.list {
         None => hint("Carregando sons…"),
         Some(Err(_)) => {
@@ -772,7 +772,7 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
             row![
                 text("Não foi possível carregar os sons.")
                     .size(13)
-                    .color(DANGER)
+                    .color(red())
                     .width(Length::Fill),
                 retry
             ]
@@ -786,7 +786,7 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
         Some(Ok(list)) => grid(list),
     };
     let foot: Element<'_, App> = match &board.notice {
-        Some(line) => text(line).size(12.5).color(IDLE).into(),
+        Some(line) => text(line).size(12.5).color(idle()).into(),
         None => space().into(),
     };
 
@@ -794,7 +794,7 @@ pub fn card(call: &ActiveCall) -> Option<Element<'_, App>> {
         container(column![head, body, foot].spacing(10))
             .width(WIDTH)
             .padding(14)
-            .style(floating(BORDER))
+            .style(floating(edge()))
             .into(),
     )
 }
@@ -807,7 +807,7 @@ fn grid(list: &[Sound]) -> Element<'_, App> {
         for sound in chunk {
             let name = text(&sound.name)
                 .size(13)
-                .color(FG)
+                .color(fg())
                 .center()
                 .wrapping(Wrapping::WordOrGlyph);
             line = line.push(
@@ -842,19 +842,19 @@ pub fn library_panel(m: &Main) -> Element<'_, App> {
     .padding([9, 16])
     .style(theme::primary)
     .on_press_maybe((!lib.busy).then(|| msg(Lib::Upload)));
-    let error = lib.error.as_deref().map(|e| text(e).size(13).color(DANGER));
+    let error = lib.error.as_deref().map(|e| text(e).size(13).color(red()));
     let list: Element<'_, App> = match &lib.list {
-        None => text("Carregando sons…").size(14).color(FG2).into(),
+        None => text("Carregando sons…").size(14).color(fg2()).into(),
         Some(Err(_)) => row![
             text("Não foi possível carregar os sons.")
                 .size(14)
-                .color(DANGER),
+                .color(red()),
             small("Tentar de novo", theme::outline, Lib::Load),
         ]
         .spacing(12)
         .align_y(Alignment::Center)
         .into(),
-        Some(Ok(list)) if list.is_empty() => text("Nenhum som ainda.").size(14).color(FG2).into(),
+        Some(Ok(list)) if list.is_empty() => text("Nenhum som ainda.").size(14).color(fg2()).into(),
         Some(Ok(list)) => Column::with_children(list.iter().map(|s| sound_row(m, s)))
             .spacing(4)
             .into(),
@@ -863,7 +863,7 @@ pub fn library_panel(m: &Main) -> Element<'_, App> {
         flac ou m4a, até 1 MB. \"Ouvir\" toca só pra você. Renomear e cortar valem pro grupo todo.";
     column![
         text("Soundboard").size(20).font(theme::DISPLAY),
-        text(hint).size(13).color(FG2),
+        text(hint).size(13).color(fg2()),
         row![upload]
             .push(error)
             .spacing(12)
@@ -907,7 +907,7 @@ fn sound_row<'a>(m: &'a Main, s: &'a Sound) -> Element<'a, App> {
         }
         _ => {
             line = line
-                .push(text(&s.name).size(14).color(FG).width(Length::Fill))
+                .push(text(&s.name).size(14).color(fg()).width(Length::Fill))
                 .push(small("Ouvir", theme::outline, Lib::Preview(s.clone())))
                 .push(small("Parar", theme::ghost, Lib::StopPreview));
             if can_delete(&m.user, s) {
@@ -915,7 +915,7 @@ fn sound_row<'a>(m: &'a Main, s: &'a Sound) -> Element<'a, App> {
                     .push(small("Renomear", theme::outline, Lib::Rename(s.id)))
                     .push(small("Cortar", theme::outline, Lib::Trim(s.clone())));
                 line = if lib.confirm == Some(s.id) {
-                    line.push(text("Apagar pra todo mundo?").size(13).color(FG2))
+                    line.push(text("Apagar pra todo mundo?").size(13).color(fg2()))
                         .push(small("Apagar", theme::danger, Lib::Confirm(s.id)))
                         .push(small("Cancelar", theme::ghost, Lib::Cancel))
                 } else {
@@ -946,21 +946,21 @@ fn trimmer(t: &Trim) -> Element<'_, App> {
             secs((t.end - t.start).max(0.0))
         ))
         .size(13)
-        .color(FG2),
+        .color(fg2()),
     ];
     let body: Element<'_, App> = match &t.pcm {
-        None => text("Carregando áudio…").size(13).color(FG2).into(),
+        None => text("Carregando áudio…").size(13).color(fg2()).into(),
         Some(Err(_)) => text("Não deu pra ler o áudio deste som.")
             .size(13)
-            .color(DANGER)
+            .color(red())
             .into(),
         Some(Ok(_)) => {
             let bars = t.peaks.iter().enumerate().map(|(i, p)| {
                 let at = (i as f32 + 0.5) / BARS as f32 * t.length;
                 let color = if (t.start..=t.end).contains(&at) {
-                    theme::ACCENT2
+                    theme::accent2()
                 } else {
-                    theme::SURFACE
+                    theme::surface()
                 };
                 container(space())
                     .width(Length::Fill)
@@ -975,13 +975,13 @@ fn trimmer(t: &Trim) -> Element<'_, App> {
             let end = t.length;
             let ends = column![
                 row![
-                    text("Início").size(13).color(FG2).width(44),
+                    text("Início").size(13).color(fg2()).width(44),
                     slider(0.0..=end, t.start, move |v| msg(Lib::TrimStart(v))).step(0.01f32),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
                 row![
-                    text("Fim").size(13).color(FG2).width(44),
+                    text("Fim").size(13).color(fg2()).width(44),
                     slider(0.0..=end, t.end, move |v| msg(Lib::TrimEnd(v))).step(0.01f32),
                 ]
                 .spacing(8)

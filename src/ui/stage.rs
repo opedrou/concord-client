@@ -4,17 +4,20 @@ use iced::widget::{
     Column, Row, button, center, checkbox, column, container, hover, image, mouse_area, opaque,
     pick_list, pin, responsive, row, scrollable, slider, space, stack, text, toggler,
 };
-use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Size, Theme, border};
+use iced::{
+    Alignment, Background, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Size,
+    Theme, border, gradient,
+};
 
 use super::sidebar::{
     CHEVRON_UP, CLOSE, HEADPHONES, HEADPHONES_OFF, MIC, MIC_OFF, PHONE_OFF, SCREEN, USER_PLUS,
     VOLUME, VOLUME_X, icon, live_badge, tipped,
 };
-use super::theme::{self, ACCENT, ACCENT2, BG, BG2, BORDER, BORDER2, DANGER, FG, FG2, GREEN, IDLE};
+use super::theme::{self, accent, accent2, bg, bg2, edge, edge2, fg, fg2, green, idle, red};
 use super::voice::{self, ActiveCall, GAP, Status};
 use super::{Main, Msg, avatar, board, people, talk};
 use crate::call::{Live, MAX_ATTEMPTS};
-use crate::config::{Config, SCREEN as SCREEN_KEY, VOLUME_PADRAO};
+use crate::config::{Config, RingStyle, SCREEN as SCREEN_KEY, TileBg, VOLUME_PADRAO};
 use crate::share::{Quality, Source, State};
 
 const ALERT: &[u8] = include_bytes!("../../assets/icons/alert-triangle.svg").as_slice();
@@ -72,10 +75,10 @@ pub fn view<'a>(m: &'a Main, call: &'a ActiveCall, config: &'a Config) -> Elemen
                 grid(m, call, config, live, area)
             }
         }
-        _ => center(text("Conectando…").size(15).color(FG2)).into(),
+        _ => center(text("Conectando…").size(15).color(fg2())).into(),
     });
 
-    let mut layers = vec![container(base).style(theme::fill(theme::STAGE)).into()];
+    let mut layers = vec![container(base).style(theme::fill(theme::stage_bg())).into()];
     if let Status::Reconnecting(n) = call.status {
         layers.push(banner(n));
     }
@@ -222,7 +225,7 @@ fn panel_size(name: &str) -> Size {
 
 fn rounded_stage(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(theme::STAGE.into()),
+        background: Some(theme::stage_bg().into()),
         border: border::rounded(18),
         ..Default::default()
     }
@@ -236,7 +239,7 @@ fn screen_image(call: &ActiveCall, loading: f32) -> Element<'_, Msg> {
             .height(Length::Fill)
             .content_fit(ContentFit::Contain)
             .into(),
-        None => center(text("Carregando a transmissão…").size(loading).color(FG2)).into(),
+        None => center(text("Carregando a transmissão…").size(loading).color(fg2())).into(),
     }
 }
 
@@ -252,7 +255,7 @@ fn viewers<'a>(m: &'a Main, names: &[&str]) -> Option<Element<'a, Msg>> {
     let more = (names.len() > MAX_VIEWERS).then(|| {
         text(format!("+{}", names.len() - MAX_VIEWERS))
             .size(11)
-            .color(FG2)
+            .color(fg2())
     });
     let tip = if names.len() == 1 {
         format!("{} está assistindo", names[0])
@@ -326,6 +329,48 @@ fn grid<'a>(
     center(Column::with_children(rows).spacing(GAP)).into()
 }
 
+/// Raio do tile e vão que o anel recortado deixa em cada canto.
+const TILE_RADIUS: f32 = 18.0;
+const RING_GAP: f32 = 14.0;
+
+/// Anel de quem fala, numa camada por cima: a borda do próprio tile fica embaixo do vídeo.
+/// `Cut` desenha só o meio de cada lado, como o anel da web com o canto menor que o do tile.
+fn speaking_ring<'a>(color: Color, style: RingStyle) -> Element<'a, Msg> {
+    let bar = move || {
+        container(space())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(color.into()),
+                ..Default::default()
+            })
+    };
+    match style {
+        RingStyle::Continuous => container(space())
+            .id("anel")
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                border: border::rounded(TILE_RADIUS).color(color).width(2),
+                ..Default::default()
+            })
+            .into(),
+        RingStyle::Cut => column![
+            container(bar().id("anel-topo"))
+                .height(2)
+                .padding([0.0, RING_GAP]),
+            row![
+                container(bar()).width(2).padding([RING_GAP, 0.0]),
+                space::horizontal(),
+                container(bar()).width(2).padding([RING_GAP, 0.0]),
+            ]
+            .height(Length::Fill),
+            container(bar()).height(2).padding([0.0, RING_GAP]),
+        ]
+        .into(),
+    }
+}
+
 fn tile<'a>(
     m: &'a Main,
     call: &'a ActiveCall,
@@ -354,7 +399,7 @@ fn tile<'a>(
         .wrapping(Wrapping::None);
     let tag = row![]
         .push(p.screen_share.then(live_badge))
-        .push(p.muted.then(|| icon(MIC_OFF, 14.0, DANGER)))
+        .push(p.muted.then(|| icon(MIC_OFF, 14.0, red())))
         .push(
             container(label)
                 .max_width(size.width - if p.screen_share { 110.0 } else { 70.0 })
@@ -364,35 +409,48 @@ fn tile<'a>(
         // minha voz) e, só no meu tile, o aviso de rede ruim.
         .push(
             p.not_hearing_me
-                .then(|| tipped(icon(VOLUME_X, 14.0, IDLE), "Não está te ouvindo")),
+                .then(|| tipped(icon(VOLUME_X, 14.0, idle()), "Não está te ouvindo")),
         )
         .push((p.is_local && call.unstable).then(unstable_tag))
         .spacing(6)
         .align_y(Alignment::Center);
     let tag = container(tag).padding([5, 10]).style(theme::pill);
 
-    let ring = if speaking {
-        GREEN
-    } else {
-        iced::Color::TRANSPARENT
-    };
-    // O anel numa camada por cima: a borda do próprio tile fica embaixo do vídeo.
-    let ring = container(space())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            border: border::rounded(18).color(ring).width(2),
-            ..Default::default()
+    let ring = speaking_ring(
+        if speaking {
+            green()
+        } else {
+            Color::TRANSPARENT
+        },
+        config.ring,
+    );
+    // Degradê opcional do fundo sem câmera: o topo escurece, como o `::before` do placeholder.
+    let shade = (config.tile_bg == TileBg::Gradient && !call.cameras.contains_key(&p.identity))
+        .then(|| {
+            container(space())
+                .id("tile-degrade")
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Gradient(Gradient::Linear(
+                        gradient::Linear::new(Radians(std::f32::consts::PI))
+                            .add_stop(0.0, Color::from_rgba8(0, 0, 0, 0.55))
+                            .add_stop(0.62, Color::TRANSPARENT),
+                    ))),
+                    border: border::rounded(18),
+                    ..Default::default()
+                })
         });
     let body = stack![
         face,
+        shade,
         container(tag)
             .align_left(Length::Fill)
             .align_bottom(Length::Fill)
             .padding(10),
         ring,
     ];
-    let bg = m.tint(name).unwrap_or(BG2);
+    let bg = m.tint(name).unwrap_or(bg2());
     let tile = container(body)
         .width(size.width)
         .height(size.height)
@@ -427,9 +485,9 @@ fn tile<'a>(
 /// volta no de antes.
 pub(super) fn mute_button<'a>(name: &str, silenced: bool) -> Element<'a, Msg> {
     let (glyph, color, tip) = if silenced {
-        (VOLUME_X, DANGER, "Voltar a ouvir")
+        (VOLUME_X, red(), "Voltar a ouvir")
     } else {
-        (VOLUME, FG, "Silenciar pra mim")
+        (VOLUME, fg(), "Silenciar pra mim")
     };
     let b = button(container(icon(glyph, 16.0, color)).center(28))
         .padding(0)
@@ -461,12 +519,12 @@ fn screen_tile<'a>(
         // Tela cheia e mudo da transmissão, os mesmos do painel de volume, sem o clique direito.
         let key = Config::screen_key(voice::name_of(p));
         let silenced = config.volume_of(&key) == 0;
-        let full = button(container(icon(MAXIMIZE, 16.0, FG)).center(28))
+        let full = button(container(icon(MAXIMIZE, 16.0, fg())).center(28))
             .padding(0)
             .style(theme::ghost)
             .on_press(Msg::Fullscreen);
         // O Parar vai na mesma pílula: solto, sem fundo, sumia em cima do vídeo.
-        let theater = button(container(icon(THEATER, 16.0, FG)).center(28))
+        let theater = button(container(icon(THEATER, 16.0, fg())).center(28))
             .padding(0)
             .style(theme::ghost)
             .on_press(Msg::ToggleTheater);
@@ -536,7 +594,7 @@ fn own_tile<'a>(m: &'a Main, call: &'a ActiveCall, p: &'a Live, size: Size) -> E
             .height(Length::Fill)
             .content_fit(ContentFit::Contain)
             .into(),
-        None => center(text("Carregando a prévia…").size(13).color(FG2)).into(),
+        None => center(text("Carregando a prévia…").size(13).color(fg2())).into(),
     };
     let swap = button(text("Trocar").size(12.5).font(theme::SEMIBOLD))
         .padding([5, 10])
@@ -551,7 +609,7 @@ fn own_tile<'a>(m: &'a Main, call: &'a ActiveCall, p: &'a Live, size: Size) -> E
         }
     };
     let paused = call.preview_paused.then(|| {
-        let note = text("Prévia pausada").size(12).color(FG2);
+        let note = text("Prévia pausada").size(12).color(fg2());
         corner(
             container(note).padding([4, 9]).style(theme::pill).into(),
             false,
@@ -566,7 +624,7 @@ fn own_tile<'a>(m: &'a Main, call: &'a ActiveCall, p: &'a Live, size: Size) -> E
         .height(size.height)
         .clip(true)
         .style(|_| container::Style {
-            background: Some(BG2.into()),
+            background: Some(bg2().into()),
             border: border::rounded(18),
             ..Default::default()
         })
@@ -582,7 +640,7 @@ pub fn full<'a>(m: &'a Main, call: &'a ActiveCall, config: &'a Config) -> Elemen
             .on_double_click(Msg::Escape)
             .into()
     });
-    let mut layers = vec![container(base).style(theme::fill(theme::STAGE)).into()];
+    let mut layers = vec![container(base).style(theme::fill(theme::stage_bg())).into()];
     layers.extend(stage_tools(call, config));
     layers.extend(foco_strip(call));
     overlays(m, call, config, &mut layers);
@@ -599,7 +657,7 @@ fn stage_tools<'a>(call: &'a ActiveCall, config: &'a Config) -> Option<Element<'
         .find(|l| Some(&l.identity) == call.watching.as_ref())?;
     let key = Config::screen_key(voice::name_of(live));
     let tool = |glyph, msg, tip| {
-        let b = button(container(icon(glyph, 16.0, FG)).center(28))
+        let b = button(container(icon(glyph, 16.0, fg())).center(28))
             .padding(0)
             .style(theme::ghost)
             .on_press(msg);
@@ -647,14 +705,17 @@ fn foco_strip(call: &ActiveCall) -> Option<Element<'_, Msg>> {
     };
     let off = button(text("Desligar").size(12.5).font(theme::SEMIBOLD))
         .padding([3, 10])
-        .style(theme::outline)
+        .style(theme::outline_on_color)
         .on_press(Msg::ToggleFoco);
     let strip = row![
-        text("MODO FOCO").size(13).font(theme::BOLD).color(FG),
+        text("MODO FOCO")
+            .size(13)
+            .font(theme::BOLD)
+            .color(theme::ON_COLOR),
         container(
             text(format!("você está ouvindo só {who}"))
                 .size(13)
-                .color(FG)
+                .color(theme::ON_COLOR)
                 .wrapping(Wrapping::None)
         )
         .width(Length::Fill)
@@ -678,14 +739,16 @@ fn ended_card(call: &ActiveCall) -> Option<Element<'_, Msg>> {
     let ended = call.ended.as_ref()?;
     let close = button(text("Fechar").size(13).font(theme::SEMIBOLD))
         .padding([5, 16])
-        .style(theme::outline)
+        .style(theme::outline_on_color)
         .on_press(Msg::CloseEnded);
     let body = column![
         text("A transmissão terminou")
             .size(16)
             .font(theme::BOLD)
-            .color(FG),
-        text(ended.name.as_str()).size(13).color(FG2),
+            .color(theme::ON_COLOR),
+        text(ended.name.as_str())
+            .size(13)
+            .color(theme::ON_COLOR_DIM),
         close
     ]
     .spacing(6)
@@ -713,7 +776,7 @@ fn ended_card(call: &ActiveCall) -> Option<Element<'_, Msg>> {
                 .width(ENDED.width)
                 .height(ENDED.height)
                 .clip(true)
-                .style(floating(BORDER)),
+                .style(floating(edge())),
         ))
         .into(),
     )
@@ -750,7 +813,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     let compact = bar_compact(call, width);
     let side = bar_square(call, width);
     let square = |glyph, off, msg, tip| {
-        let color = if off { DANGER } else { FG2 };
+        let color = if off { red() } else { fg2() };
         let b = button(container(icon(glyph, 20.0, color)).center(side))
             .padding(0)
             .style(theme::bar_button(off))
@@ -789,7 +852,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
         container(icon(
             if filming { VIDEO } else { VIDEO_OFF },
             20.0,
-            if filming { ACCENT2 } else { FG2 },
+            if filming { accent2() } else { fg2() },
         ))
         .center(side),
     )
@@ -806,7 +869,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     );
     let on_air = matches!(call.share, State::Choosing | State::Live);
     let screen =
-        button(container(icon(SCREEN, 20.0, if on_air { ACCENT2 } else { FG2 })).center(side))
+        button(container(icon(SCREEN, 20.0, if on_air { accent2() } else { fg2() })).center(side))
             .padding(0)
             .style(theme::bar_toggle(on_air))
             .on_press_maybe(call.call.is_some().then_some(Msg::ShareButton));
@@ -821,7 +884,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     // No ar, a seta ao lado abre o menu: áudio e trocar o que sai.
     let arrow = (call.share == State::Live).then(|| {
         let b = button(
-            container(icon(CHEVRON_UP, 18.0, ACCENT2))
+            container(icon(CHEVRON_UP, 18.0, accent2()))
                 .center_x(26)
                 .center_y(side),
         )
@@ -835,15 +898,21 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
         .spacing(2)
         .align_y(Alignment::Center);
     let inviting = call.people.is_some();
-    let invite =
-        button(container(icon(USER_PLUS, 20.0, if inviting { ACCENT2 } else { FG2 })).center(side))
-            .padding(0)
-            .style(theme::bar_toggle(inviting))
-            .on_press(Msg::People(people::Msg::Open));
+    let invite = button(
+        container(icon(
+            USER_PLUS,
+            20.0,
+            if inviting { accent2() } else { fg2() },
+        ))
+        .center(side),
+    )
+    .padding(0)
+    .style(theme::bar_toggle(inviting))
+    .on_press(Msg::People(people::Msg::Open));
     let invite = tipped(container(invite).id("chamar").into(), "Chamar pessoas");
     let open = call.board.open;
     let sounds =
-        button(container(icon(MUSIC, 20.0, if open { ACCENT2 } else { FG2 })).center(side))
+        button(container(icon(MUSIC, 20.0, if open { accent2() } else { fg2() })).center(side))
             .padding(0)
             .style(theme::bar_toggle(open))
             .on_press(Msg::Soundboard(board::Msg::Open));
@@ -851,11 +920,11 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     let talking = call.talk.open;
     let unread = call.talk.unread;
     let glyph = if talking {
-        ACCENT2
+        accent2()
     } else if unread > 0 {
-        IDLE
+        idle()
     } else {
-        FG2
+        fg2()
     };
     let chat = button(container(icon(MESSAGE, 20.0, glyph)).center(side))
         .padding(0)
@@ -872,7 +941,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     let separator = container(space())
         .width(1)
         .height(28)
-        .style(theme::fill(BORDER2));
+        .style(theme::fill(edge2()));
     let closing = bar_closes_share(call);
     let (label, msg) = if closing {
         ("Fechar transmissão", Msg::Watch(None))
@@ -881,7 +950,7 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
     };
     let leave: Element<'_, Msg> = if compact {
         let glyph = if closing { CLOSE } else { PHONE_OFF };
-        let b = button(container(icon(glyph, 20.0, FG)).center(side))
+        let b = button(container(icon(glyph, 20.0, fg())).center(side))
             .padding(0)
             .style(theme::leave)
             .on_press(msg);
@@ -916,11 +985,11 @@ fn bar<'a>(call: &'a ActiveCall, config: &'a Config, width: f32) -> Element<'a, 
 /// "Conexão instável" no tile da própria pessoa: triângulo e texto vermelhos, como na web.
 fn unstable_tag<'a>() -> Element<'a, Msg> {
     row![
-        icon(ALERT, 14.0, DANGER),
+        icon(ALERT, 14.0, red()),
         text("Conexão instável")
             .size(12)
             .font(theme::SEMIBOLD)
-            .color(DANGER)
+            .color(red())
             .wrapping(Wrapping::None)
     ]
     .spacing(4)
@@ -934,15 +1003,15 @@ fn recording<'a>() -> Element<'a, Msg> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style {
-            border: border::width(3).color(DANGER),
+            border: border::width(3).color(red()),
             ..Default::default()
         });
     let label = row![
-        icon(VIDEO, 16.0, DANGER),
+        icon(VIDEO, 16.0, red()),
         text("Esta reunião está sendo gravada")
             .size(13.5)
             .font(theme::SEMIBOLD)
-            .color(IDLE)
+            .color(idle())
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -962,7 +1031,7 @@ fn banner<'a>(attempt: u32) -> Element<'a, Msg> {
         0 => "Reconectando…".to_owned(),
         n => format!("Reconectando ({n} de {MAX_ATTEMPTS})"),
     };
-    let label = text(label).size(13.5).font(theme::SEMIBOLD).color(IDLE);
+    let label = text(label).size(13.5).font(theme::SEMIBOLD).color(idle());
     container(container(label).padding([7, 14]).style(theme::tooltip))
         .center_x(Length::Fill)
         .padding(14)
@@ -977,7 +1046,7 @@ fn share_overlay<'a>(call: &'a ActiveCall, config: &'a Config) -> Option<Element
             let label = text("Não foi possível transmitir a tela.")
                 .size(13.5)
                 .font(theme::SEMIBOLD)
-                .color(IDLE);
+                .color(idle());
             // Refaz o pedido de antes: mesma qualidade, áudio e, no Windows, a mesma fonte.
             let retry = button(text("Tentar de novo").size(13).font(theme::SEMIBOLD))
                 .padding([5, 12])
@@ -1048,7 +1117,7 @@ fn again<'a>(call: &'a ActiveCall, config: &'a Config) -> Option<&'a Source> {
 /// Qualidade da próxima transmissão. Sem fundo clicável, como o painel de volume. Com fonte
 /// lembrada, transmitir ela de novo é a ação principal, e "Escolher outra" abre o seletor.
 fn share_card<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a, Msg> {
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::ShareButton);
@@ -1126,14 +1195,14 @@ fn share_card<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a, Msg> 
     container(body)
         .width(SHARE_PANEL)
         .padding(12)
-        .style(floating(BORDER))
+        .style(floating(edge()))
         .into()
 }
 
 /// Seletor do Windows: abas de aplicativos e telas, miniatura com o nome embaixo, áudio e
 /// qualidade. No Linux quem escolhe é o portal, e vale o [`share_card`].
 pub(super) fn picker<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a, Msg> {
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::ShareButton);
@@ -1155,7 +1224,7 @@ pub(super) fn picker<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a
     let tabs = row![tab("Aplicativos", true), tab("Telas", false)].spacing(6);
 
     let grid: Element<'_, Msg> = match &call.share_sources {
-        None => center(text("Lendo telas e janelas…").size(13.5).color(FG2))
+        None => center(text("Lendo telas e janelas…").size(13.5).color(fg2()))
             .height(PICKER_GRID)
             .into(),
         Some(list) => {
@@ -1167,7 +1236,7 @@ pub(super) fn picker<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a
                 })
                 .collect();
             if tiles.is_empty() {
-                center(text("Nenhuma janela aberta.").size(13.5).color(FG2))
+                center(text("Nenhuma janela aberta.").size(13.5).color(fg2()))
                     .height(PICKER_GRID)
                     .into()
             } else {
@@ -1221,7 +1290,7 @@ pub(super) fn picker<'a>(call: &'a ActiveCall, config: &'a Config) -> Element<'a
     container(column![head, tabs, grid, foot].spacing(12))
         .width(PICKER)
         .padding(14)
-        .style(floating(BORDER))
+        .style(floating(edge()))
         .into()
 }
 
@@ -1240,12 +1309,12 @@ fn source_tile<'a>(
         None => container(space())
             .width(Length::Fill)
             .height(THUMB_HEIGHT)
-            .style(theme::fill(BG))
+            .style(theme::fill(bg()))
             .into(),
     };
     let name = text(ellipsize(&source.to_string(), THUMB_NAME_SIZE, THUMB_NAME))
         .size(THUMB_NAME_SIZE)
-        .color(if chosen { FG } else { FG2 })
+        .color(if chosen { fg() } else { fg2() })
         .wrapping(Wrapping::None);
     button(column![preview, name].spacing(6))
         .padding(6)
@@ -1293,7 +1362,7 @@ fn share_menu(call: &ActiveCall) -> Element<'_, Msg> {
     let item = |glyph, label: &'static str, msg| -> Element<'_, Msg> {
         button(
             row![
-                icon(glyph, 16.0, FG2),
+                icon(glyph, 16.0, fg2()),
                 text(label).size(14).font(theme::MEDIUM)
             ]
             .spacing(10)
@@ -1314,15 +1383,15 @@ fn share_menu(call: &ActiveCall) -> Element<'_, Msg> {
     container(column![sound, swap].spacing(2))
         .width(SHARE_MENU)
         .padding(6)
-        .style(floating(BORDER))
+        .style(floating(edge()))
         .into()
 }
 
 /// Painel solto sobre o palco.
 pub(super) fn floating(ring: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(BG2.into()),
-        text_color: Some(FG),
+        background: Some(bg2().into()),
+        text_color: Some(fg()),
         border: border::rounded(14).color(ring).width(1),
         shadow: iced::Shadow {
             color: iced::Color::from_rgba8(0, 0, 0, 0.45),
@@ -1353,11 +1422,11 @@ fn volume_line<'a>(config: &Config, key: String, label: &'a str) -> Row<'a, Msg>
     row![
         mute,
         // Largura fixa: os dois sliders da pessoa começam no mesmo ponto.
-        text(label).size(13).color(FG2).width(LABEL),
+        text(label).size(13).color(fg2()).width(LABEL),
         level,
         text(percent(volume))
             .size(13)
-            .color(FG2)
+            .color(fg2())
             .width(42)
             .align_x(Alignment::End),
     ]
@@ -1368,7 +1437,7 @@ fn volume_line<'a>(config: &Config, key: String, label: &'a str) -> Row<'a, Msg>
 /// Volume de uma pessoa. Fecha no X, no Escape ou com um clique fora (`overlays`).
 fn volume_card<'a>(call: &'a ActiveCall, config: &'a Config, name: &'a str) -> Element<'a, Msg> {
     let screen = name.ends_with(SCREEN_KEY);
-    let close = button(container(icon(CLOSE, 16.0, FG2)).center(28))
+    let close = button(container(icon(CLOSE, 16.0, fg2())).center(28))
         .padding(0)
         .style(theme::ghost)
         .on_press(Msg::CloseVolume);
@@ -1428,7 +1497,11 @@ fn volume_card<'a>(call: &'a ActiveCall, config: &'a Config, name: &'a str) -> E
             .text_size(13)
     });
 
-    let ring = if call.speaking(name) { ACCENT } else { BORDER };
+    let ring = if call.speaking(name) {
+        accent()
+    } else {
+        edge()
+    };
     container(
         column![head, line]
             .push(sounds)

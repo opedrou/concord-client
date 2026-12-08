@@ -7,7 +7,7 @@ use iced::{Alignment, Element, Length, Task};
 use super::avatar;
 use super::screens::{EYE, EYE_OFF};
 use super::sidebar::{icon, tipped};
-use super::theme::{self, DANGER, FG2, GREEN};
+use super::theme::{self, fg2, green, red};
 use super::{Main, Msg as App};
 use crate::api::{Error, PasswordError, Secret};
 use crate::session;
@@ -287,15 +287,15 @@ pub fn panel(m: &Main) -> Element<'_, App> {
     let status = p
         .photo_error
         .as_deref()
-        .map(|e| note(e, DANGER))
-        .or_else(|| p.photo_done.then(|| note("Foto trocada.", GREEN)));
+        .map(|e| note(e, red()))
+        .or_else(|| p.photo_done.then(|| note("Foto trocada.", green())));
     let photo = column![
         row![avatar::view(name, m.avatar(name), 72.0), change]
             .spacing(16)
             .align_y(Alignment::Center),
         text("JPG, PNG, WebP ou GIF. A foto é reduzida pra 512 px antes de subir.")
             .size(13)
-            .color(FG2),
+            .color(fg2()),
     ]
     .push(status)
     .spacing(10);
@@ -312,9 +312,9 @@ pub fn panel(m: &Main) -> Element<'_, App> {
                 input = input.on_submit(App::Profile(Msg::Submit));
             }
         }
-        column![text(label).size(14).color(FG2), input].spacing(6)
+        column![text(label).size(14).color(fg2()), input].spacing(6)
     };
-    let eye = button(icon(if p.show { EYE_OFF } else { EYE }, 18.0, FG2))
+    let eye = button(icon(if p.show { EYE_OFF } else { EYE }, 18.0, fg2()))
         .padding(6)
         .style(theme::ghost)
         .on_press(App::Profile(Msg::Show));
@@ -341,8 +341,8 @@ pub fn panel(m: &Main) -> Element<'_, App> {
     let result = p
         .error
         .as_deref()
-        .map(|e| note(e, DANGER))
-        .or_else(|| p.done.then(|| note("Senha trocada.", GREEN)));
+        .map(|e| note(e, red()))
+        .or_else(|| p.done.then(|| note("Senha trocada.", green())));
     let password = column![
         row![
             text("Senha")

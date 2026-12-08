@@ -33,7 +33,9 @@ use crate::audio::{
     NoiseLevel,
 };
 use crate::call::{self, Call, End};
-use crate::config::{Config, SIDEBAR_MAX, SIDEBAR_MIN, VOLUME_PADRAO};
+use crate::config::{
+    Config, RingStyle, SIDEBAR_MAX, SIDEBAR_MIN, ThemeMode, TileBg, VOLUME_PADRAO,
+};
 use crate::health::{self, Beat};
 use crate::session;
 use crate::share::{Quality, Source, Thumb};
@@ -270,6 +272,7 @@ pub enum Tab {
     Account,
     Voice,
     Notifications,
+    Appearance,
     Soundboard,
     About,
     Profile,
@@ -441,6 +444,10 @@ pub enum Msg {
     Tray(TrayEvent),
     /// Relógio do "Não incomodar": desliga quando a hora passa.
     QuietTick,
+    /// Aba Aparência: tema, anel de quem fala e fundo do tile.
+    SetTheme(ThemeMode),
+    SetRing(RingStyle),
+    SetTileBg(TileBg),
     /// Interruptor "Mostrar notificações".
     Notifications(bool),
     /// Interruptor "Iniciar com o computador".
@@ -547,6 +554,9 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::Tray(TrayEvent::ToggleMic) => "clicou no mic pela bandeja".into(),
         Msg::Tray(TrayEvent::Leave) => "saiu da call pela bandeja".into(),
         Msg::Tray(TrayEvent::Quiet) => "clicou em não incomodar pela bandeja".into(),
+        Msg::SetTheme(t) => format!("escolheu o tema {t:?}"),
+        Msg::SetRing(r) => format!("escolheu o anel {r:?}"),
+        Msg::SetTileBg(b) => format!("escolheu o fundo do tile {b:?}"),
         Msg::Notifications(b) => on(*b, "ligou as notificações", "desligou as notificações"),
         Msg::Autostart(b) => on(
             *b,
@@ -729,6 +739,7 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
+        theme::set_mode(self.config.theme);
         theme::theme()
     }
 
@@ -801,6 +812,7 @@ impl App {
 
     /// A tela, com o contador de desenhos por cima: quadro só sobe pra GPU depois de um.
     pub fn view(&self) -> Element<'_, Msg> {
+        theme::set_mode(self.config.theme);
         drawn::probe(self.page())
     }
 
@@ -1703,6 +1715,21 @@ impl App {
                     log!("não incomodar: acabou a hora");
                     m.quiet = None;
                 }
+                Task::none()
+            }
+            Msg::SetTheme(mode) => {
+                self.config.theme = mode;
+                self.persist();
+                Task::none()
+            }
+            Msg::SetRing(ring) => {
+                self.config.ring = ring;
+                self.persist();
+                Task::none()
+            }
+            Msg::SetTileBg(bg) => {
+                self.config.tile_bg = bg;
+                self.persist();
                 Task::none()
             }
             Msg::Notifications(on) => {
@@ -3510,6 +3537,67 @@ mod tests {
             mudo.x + mudo.width <= live.x,
             "o mudo {mudo:?} cobre o LIVE {live:?}"
         );
+    }
+
+    /// A aba Aparência guarda as três escolhas na hora, e o tema vale no mesmo quadro.
+    #[test]
+    fn aparencia_troca_na_hora() {
+        let mut a = in_call(&["Ana"]);
+        let escuro = theme::fg();
+        let _ = a.update(Msg::OpenSettings(Tab::Appearance));
+        let mut ui = simulador(&a);
+        assert!(ui.find("Tema").is_ok(), "aba sem o campo de tema");
+        drop(ui);
+
+        let _ = a.update(Msg::SetTheme(ThemeMode::Light));
+        let _ = a.update(Msg::SetRing(RingStyle::Cut));
+        let _ = a.update(Msg::SetTileBg(TileBg::Gradient));
+        assert_eq!(
+            (a.config.theme, a.config.ring, a.config.tile_bg),
+            (ThemeMode::Light, RingStyle::Cut, TileBg::Gradient)
+        );
+        let ui = simulador(&a);
+        drop(ui);
+        assert_ne!(theme::fg(), escuro, "o view não trocou a paleta");
+        let mut ui = simulador(&a);
+        assert!(ui.find("Tema").is_ok(), "aba sumiu");
+        drop(ui);
+
+        let _ = a.update(Msg::SetTheme(ThemeMode::Dark));
+        drop(simulador(&a));
+        assert_eq!(theme::fg(), escuro);
+    }
+
+    /// O anel contínuo é uma borda só; o recortado deixa os cantos vazios. O degradê só existe
+    /// com a opção ligada.
+    #[test]
+    fn anel_e_degrade_seguem_a_config() {
+        let mut a = in_call(&["Ana"]);
+        let achou = |a: &App, id: &str| {
+            simulador(a)
+                .find(iced::widget::Id::from(id.to_owned()))
+                .is_ok()
+        };
+        assert!(achou(&a, "anel"));
+        assert!(!achou(&a, "anel-topo"));
+        assert!(!achou(&a, "tile-degrade"));
+
+        let _ = a.update(Msg::SetRing(RingStyle::Cut));
+        let _ = a.update(Msg::SetTileBg(TileBg::Gradient));
+        assert!(!achou(&a, "anel"));
+        assert!(achou(&a, "anel-topo"));
+        assert!(achou(&a, "tile-degrade"));
+
+        let mut ui = simulador(&a);
+        let topo = ui
+            .find(iced::widget::Id::from("anel-topo".to_owned()))
+            .expect("topo do anel")
+            .bounds();
+        let degrade = ui
+            .find(iced::widget::Id::from("tile-degrade".to_owned()))
+            .expect("degradê")
+            .bounds();
+        assert!(topo.width < degrade.width, "o anel recortado cobre o canto");
     }
 
     /// Assistindo, o Parar fica na pílula da tela cheia e do mudo. Solto, sem fundo, sumia
@@ -5560,6 +5648,195 @@ mod tests {
         assert!(estado(&mut a).contains("Idle") && estado(&mut a).contains("picked: [2, 3]"));
     }
 
+    /// Prints do tema claro e das opções de anel e fundo, em `snapshots/claro-*.png` e
+    /// `snapshots/opcoes-*.png`: `cargo test -- --ignored prints_do_claro`. Não apaga os outros.
+    #[test]
+    #[ignore]
+    fn prints_do_claro() {
+        use iced::{Settings, Size};
+        use iced_test::simulator::Simulator;
+
+        fn print(a: &App, nome: &str) {
+            let settings = Settings {
+                fonts: theme::FONTS.map(Into::into).to_vec(),
+                default_font: theme::BODY,
+                ..Settings::default()
+            };
+            let mut ui = Simulator::with_size(settings, Size::new(1200.0, 760.0), a.view());
+            let print = ui.snapshot(&a.theme()).unwrap();
+            assert!(
+                print
+                    .matches_image(format!("snapshots/{nome}.png"))
+                    .unwrap()
+            );
+        }
+
+        let nomes = ["Opedro", "Ana", "Bruno", "Carla"];
+        let palco = || {
+            let mut a = voice_app();
+            let _ = a.update(Msg::JoinChannel("call".into()));
+            let id = call_id(&mut a);
+            let _ = a.update(Msg::CallEvent(id, call::Event::Connected));
+            let lista = nomes
+                .iter()
+                .enumerate()
+                .map(|(i, nome)| {
+                    let mut l = voice::test_live(nome, i == 1 || i == 3);
+                    l.muted = i == 2 || i == 0;
+                    l.is_local = i == 0;
+                    l
+                })
+                .collect();
+            let _ = a.update(Msg::CallEvent(id, call::Event::Participants(lista)));
+            (a, id)
+        };
+        let fotos = |a: &mut App| {
+            for (nome, cor) in
+                nomes
+                    .iter()
+                    .zip([[82, 38, 15], [121, 82, 88], [255, 216, 69], [110, 75, 45]])
+            {
+                let foto = ::image::RgbaImage::from_pixel(
+                    8,
+                    8,
+                    ::image::Rgba([cor[0], cor[1], cor[2], 255]),
+                );
+                let tom = Color::from_rgb8(cor[0], cor[1], cor[2]);
+                let m = main_of(a);
+                m.avatar_paths.insert((*nome).into(), format!("/{nome}"));
+                m.avatars.insert(
+                    format!("/{nome}"),
+                    (image::Handle::from_rgba(8, 8, foto.into_raw()), tom),
+                );
+            }
+        };
+
+        // Anel e fundo: o padrão, o degradê e o anel recortado, nos dois temas.
+        for (tema, prefixo) in [
+            (ThemeMode::Dark, "opcoes-escuro"),
+            (ThemeMode::Light, "claro"),
+        ] {
+            for (anel, fundo, nome) in [
+                (RingStyle::Continuous, TileBg::Flat, "padrao"),
+                (RingStyle::Continuous, TileBg::Gradient, "degrade"),
+                (RingStyle::Cut, TileBg::Flat, "recortado"),
+            ] {
+                let (mut a, _) = palco();
+                fotos(&mut a);
+                a.config.theme = tema;
+                a.config.ring = anel;
+                a.config.tile_bg = fundo;
+                print(&a, &format!("{prefixo}-{nome}"));
+            }
+        }
+
+        // Tema claro nas telas principais.
+        let (mut a, id) = palco();
+        a.config.theme = ThemeMode::Light;
+        main_of(&mut a).members = ["Ana", "Bruno", "Opedro", "carlos"]
+            .iter()
+            .zip(1..)
+            .map(|(username, id)| Member {
+                id,
+                username: (*username).into(),
+                avatar_url: None,
+            })
+            .collect();
+        main_of(&mut a).online = HashSet::from(["carlos".to_owned()]);
+        print(&a, "claro-palco");
+        let _ = a.update(Msg::OpenVolume("Ana".into()));
+        print(&a, "claro-palco-volume");
+        let _ = a.update(Msg::CloseVolume);
+
+        let _ = a.update(Msg::Soundboard(board::Msg::Open));
+        let sons = ["aplausos", "buzina", "grilo", "risada"]
+            .iter()
+            .zip(1..)
+            .map(|(nome, i)| som(i, nome))
+            .collect();
+        let _ = a.update(Msg::Soundboard(board::Msg::Listed(id, Ok(sons))));
+        let _ = tocou(&mut a, "Ana", som(2, "buzina"));
+        print(&a, "claro-palco-soundboard");
+        let _ = a.update(Msg::Soundboard(board::Msg::Open));
+        let _ = a.update(Msg::CloseVolume);
+
+        let fala = |id: &str, from: &str, at: i64, text: &str| crate::talk::Line {
+            id: id.into(),
+            identity: format!("{from}__1"),
+            from: from.into(),
+            at,
+            text: text.into(),
+            mine: false,
+        };
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Chat(fala("m0", "Ana", 1_700_000_000_000, "Tá no canal geral.")),
+        ));
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Chat(fala("m1", "Bruno", 1_700_000_060_000, "Achei, valeu!")),
+        ));
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        let _ = a.update(Msg::Talk(talk::Msg::Draft("Beleza, entrando".into())));
+        print(&a, "claro-palco-chat");
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+
+        let _ = a.update(Msg::FocoOuve("Ana".into()));
+        let _ = a.update(Msg::ToggleFoco);
+        print(&a, "claro-palco-modo-foco");
+        let _ = a.update(Msg::ToggleFoco);
+
+        let mut lista = call_of(&mut a).live.clone().unwrap();
+        lista
+            .iter_mut()
+            .filter(|l| l.name == "Ana")
+            .for_each(|l| l.screen_share = true);
+        let _ = a.update(Msg::CallEvent(id, call::Event::Participants(lista)));
+        print(&a, "claro-palco-transmissao-de-outro");
+
+        // Home com sidebar, fora da call.
+        let mut a = voice_app();
+        a.config.theme = ThemeMode::Light;
+        main_of(&mut a).members = ["Ana", "Bruno", "Opedro", "carlos"]
+            .iter()
+            .zip(1..)
+            .map(|(username, id)| Member {
+                id,
+                username: (*username).into(),
+                avatar_url: None,
+            })
+            .collect();
+        main_of(&mut a).online = HashSet::from(["carlos".to_owned()]);
+        print(&a, "claro-principal");
+        a.news = true;
+        print(&a, "claro-novidades");
+        a.news = false;
+
+        for (tab, nome) in [
+            (Tab::Voice, "claro-config-voz"),
+            (Tab::Appearance, "claro-config-aparencia"),
+            (Tab::Profile, "claro-config-perfil"),
+            (Tab::Camera, "claro-config-camera"),
+            (Tab::Notifications, "claro-config-notificacoes"),
+            (Tab::About, "claro-config-sobre"),
+        ] {
+            main_of(&mut a).settings = Some(tab);
+            main_of(&mut a).vault_ok = false;
+            if tab == Tab::Voice {
+                a.config.input = Some("Microfone USB (hw:1,0)".into());
+                main_of(&mut a).devices = Some(Devices {
+                    inputs: vec!["Microfone USB (hw:1,0)".into()],
+                    outputs: vec!["Alto-falantes".into()],
+                });
+            }
+            print(&a, nome);
+        }
+        // O seletor de tema aberto na aba nova, no escuro, é o print `config-aparencia`.
+        let mut a = voice_app();
+        main_of(&mut a).settings = Some(Tab::Appearance);
+        print(&a, "opcoes-escuro-config-aparencia");
+    }
+
     /// Gera `snapshots/*.png` sem abrir janela: `cargo test -- --ignored prints`.
     #[test]
     #[ignore]
@@ -5703,6 +5980,7 @@ mod tests {
             (Tab::Voice, "config-voz"),
             (Tab::Camera, "config-camera"),
             (Tab::Notifications, "config-notificacoes"),
+            (Tab::Appearance, "config-aparencia"),
             (Tab::About, "config-sobre"),
         ] {
             main_of(&mut a).settings = Some(tab);
