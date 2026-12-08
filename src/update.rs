@@ -51,6 +51,16 @@ pub const NEWS: (&str, &[&str]) = (
     ],
 );
 
+/// Aba "Em teste" da janela de novidades: o que vem desligado, em Configurações › Experimental.
+/// Vazia, a aba some.
+pub const EXPERIMENTAL: &[&str] = &[
+    "Modificador de voz: muda o tom da voz que os outros ouvem e põe efeitos de robô, rádio, \
+     eco e reverb.",
+    "Overlay: mostra por cima do jogo quem está na call e a transmissão que você assiste, com \
+     transparência ajustável.",
+    "Os dois vêm desligados até serem testados. Para ligar, abra Configurações › Experimental.",
+];
+
 /// Novidades desta versão que a pessoa ainda não viu. Instalação nova (sem servidor salvo)
 /// não vê: não atualizou de nada.
 pub fn news_pending(server_saved: bool, seen: Option<&str>) -> bool {

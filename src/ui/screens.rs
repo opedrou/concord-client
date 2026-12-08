@@ -319,6 +319,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
             item("Notificações", Tab::Notifications),
             item("Aparência", Tab::Appearance),
             item("Soundboard", Tab::Soundboard),
+            item("Experimental", Tab::Experimental),
             item("Sobre", Tab::About)
         ]
         .push(m.user.is_admin.then(|| item("Admin", Tab::Admin)))
@@ -339,6 +340,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         Tab::About => about_panel(m),
         Tab::Admin => super::admin::panel(m),
         Tab::Camera => camera_panel(m, config),
+        Tab::Experimental => experimental_panel(config),
     };
     let close = button(container(icon(CLOSE, 16.0, fg2())).center(32))
         .padding(0)
@@ -381,10 +383,14 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
     .into()
 }
 
-/// "O que tem de novo", uma vez depois de atualizar. Texto em [`crate::update::NEWS`].
-pub fn news<'a>() -> Element<'a, Msg> {
-    let (version, items) = crate::update::NEWS;
-    let items = items.iter().fold(column![].spacing(12), |list, item| {
+/// "O que tem de novo", uma vez depois de atualizar. Texto em [`crate::update::NEWS`]; a aba
+/// "Em teste", com [`crate::update::EXPERIMENTAL`], só aparece se a lista tiver item.
+pub fn news<'a>(testing: bool) -> Element<'a, Msg> {
+    let (version, news) = crate::update::NEWS;
+    let experimental = crate::update::EXPERIMENTAL;
+    let testing = testing && !experimental.is_empty();
+    let shown = if testing { experimental } else { news };
+    let items = shown.iter().fold(column![].spacing(12), |list, item| {
         list.push(
             row![
                 text("•").size(14).color(fg2()),
@@ -393,17 +399,35 @@ pub fn news<'a>() -> Element<'a, Msg> {
             .spacing(10),
         )
     });
+    let tab = |label, on| {
+        button(text(label).size(14.4).font(theme::MEDIUM))
+            .padding([6, 12])
+            .style(theme::nav_item(testing == on))
+            .on_press(Msg::NewsTesting(on))
+    };
+    let tabs = (!experimental.is_empty())
+        .then(|| row![tab("Novidades", false), tab("Em teste", true)].spacing(4));
+    let open = testing.then(|| {
+        action(
+            "Abrir Experimental",
+            Msg::OpenSettings(Tab::Experimental),
+            theme::outline,
+        )
+    });
     let window = container(
         column![
             text(format!("Atualização v{version}: o que tem de novo?"))
                 .size(20)
-                .font(theme::DISPLAY),
-            items,
-            row![
-                space::horizontal(),
-                action("OK", Msg::CloseNews, theme::primary)
-            ],
+                .font(theme::DISPLAY)
         ]
+        .push(tabs)
+        .push(items)
+        .push(
+            row![space::horizontal()]
+                .push(open)
+                .push(action("OK", Msg::CloseNews, theme::primary))
+                .spacing(8),
+        )
         .spacing(20),
     )
     .padding(28)
@@ -929,6 +953,42 @@ fn appearance_panel(config: &Config) -> Element<'_, Msg> {
             .color(fg2()),
     ]
     .spacing(14)
+    .into()
+}
+
+/// O que ainda está em teste. Cada interruptor vem desligado; ligado, as opções da função
+/// aparecem embaixo dele.
+fn experimental_panel(config: &Config) -> Element<'_, Msg> {
+    let option = |label, on, msg: fn(bool) -> Msg, help| {
+        column![
+            toggler(on)
+                .label(label)
+                .on_toggle(msg)
+                .size(20)
+                .text_size(14.4),
+            text(help).size(13).color(fg2()),
+        ]
+        .spacing(8)
+    };
+    column![
+        title("Experimental"),
+        text("Funções em teste. Podem falhar, por isso vêm desligadas.")
+            .size(13)
+            .color(fg2()),
+        option(
+            "Modificador de voz",
+            config.voice_fx_on,
+            Msg::SetVoiceFx,
+            "Muda o tom e põe efeitos na voz que os outros ouvem.",
+        ),
+        option(
+            "Overlay",
+            config.overlay_on,
+            Msg::SetOverlay,
+            "Mostra por cima do jogo quem está na call e a transmissão que você assiste.",
+        ),
+    ]
+    .spacing(16)
     .into()
 }
 

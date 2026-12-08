@@ -79,6 +79,10 @@ pub struct Config {
     pub ring: RingStyle,
     /// Fundo do tile sem câmera.
     pub tile_bg: TileBg,
+    /// Configurações › Experimental: modificador de voz. Desligado até ser testado.
+    pub voice_fx_on: bool,
+    /// Configurações › Experimental: overlay por cima do jogo. Desligado até ser testado.
+    pub overlay_on: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +143,8 @@ impl Default for Config {
             theme: ThemeMode::default(),
             ring: RingStyle::default(),
             tile_bg: TileBg::default(),
+            voice_fx_on: false,
+            overlay_on: false,
         }
     }
 }

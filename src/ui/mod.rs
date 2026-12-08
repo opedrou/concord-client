@@ -92,6 +92,8 @@ pub struct App {
     minimized: bool,
     /// Janela "o que tem de novo", decidida ao abrir: ver [`crate::update::news_pending`].
     news: bool,
+    /// Aba "Em teste" da janela de novidades.
+    news_testing: bool,
     /// A janela, se está aberta. Fechada, o processo segue em segundo plano.
     window: Option<window::Id>,
 }
@@ -279,6 +281,8 @@ pub enum Tab {
     /// Só pra admin.
     Admin,
     Camera,
+    /// Modificador de voz e overlay, desligados até serem testados.
+    Experimental,
 }
 
 #[derive(Clone, Debug)]
@@ -448,6 +452,12 @@ pub enum Msg {
     SetTheme(ThemeMode),
     SetRing(RingStyle),
     SetTileBg(TileBg),
+    /// Configurações › Experimental: liga o modificador de voz.
+    SetVoiceFx(bool),
+    /// Configurações › Experimental: liga o overlay.
+    SetOverlay(bool),
+    /// Aba da janela de novidades: `true` mostra o que está em teste.
+    NewsTesting(bool),
     /// Interruptor "Mostrar notificações".
     Notifications(bool),
     /// Interruptor "Iniciar com o computador".
@@ -558,6 +568,13 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::SetRing(r) => format!("escolheu o anel {r:?}"),
         Msg::SetTileBg(b) => format!("escolheu o fundo do tile {b:?}"),
         Msg::Notifications(b) => on(*b, "ligou as notificações", "desligou as notificações"),
+        Msg::SetVoiceFx(b) => on(
+            *b,
+            "ligou o modificador de voz",
+            "desligou o modificador de voz",
+        ),
+        Msg::SetOverlay(b) => on(*b, "ligou o overlay", "desligou o overlay"),
+        Msg::NewsTesting(b) => on(*b, "abriu as novidades em teste", "abriu as novidades"),
         Msg::Autostart(b) => on(
             *b,
             "ligou iniciar com o computador",
@@ -721,6 +738,7 @@ impl App {
             screen,
             minimized: false,
             news,
+            news_testing: false,
             window: None,
         };
         if crate::autostart::background() {
@@ -846,7 +864,7 @@ impl App {
                     base = base.on_press(Msg::Member(members::Msg::Close));
                 }
                 match m.settings {
-                    _ if self.news => stack![base, screens::news()].into(),
+                    _ if self.news => stack![base, screens::news(self.news_testing)].into(),
                     Some(tab) => stack![base, screens::settings(m, &self.config, tab)].into(),
                     None => base.into(),
                 }
@@ -1442,6 +1460,10 @@ impl App {
                 Task::none()
             }
             Msg::OpenSettings(tab) => {
+                // O botão da aba "Em teste" das novidades leva pra Experimental.
+                if self.news {
+                    self.close_news();
+                }
                 if let Screen::Main(m) = &mut self.screen {
                     m.settings = Some(tab);
                     m.confirm = false;
@@ -1735,6 +1757,20 @@ impl App {
             Msg::Notifications(on) => {
                 self.config.notifications = on;
                 self.persist();
+                Task::none()
+            }
+            Msg::SetVoiceFx(on) => {
+                self.config.voice_fx_on = on;
+                self.persist();
+                Task::none()
+            }
+            Msg::SetOverlay(on) => {
+                self.config.overlay_on = on;
+                self.persist();
+                Task::none()
+            }
+            Msg::NewsTesting(on) => {
+                self.news_testing = on;
                 Task::none()
             }
             Msg::Autostart(on) => {
@@ -2807,6 +2843,7 @@ mod tests {
             screen,
             minimized: false,
             news: false,
+            news_testing: false,
             window: Some(window::Id::unique()),
         }
     }
@@ -5215,6 +5252,37 @@ mod tests {
     }
 
     #[test]
+    fn experimental_vem_desligado_e_os_interruptores_gravam() {
+        let mut a = main_app();
+        assert!(!a.config.voice_fx_on && !a.config.overlay_on);
+        let antes = saves();
+        let _ = a.update(Msg::SetVoiceFx(true));
+        let _ = a.update(Msg::SetOverlay(true));
+        assert!(a.config.voice_fx_on && a.config.overlay_on);
+        assert_eq!(saves(), antes + 2);
+        let lida: Config = serde_json::from_str("{}").unwrap();
+        assert!(
+            !lida.voice_fx_on && !lida.overlay_on,
+            "config antiga, sem os campos, fica desligada"
+        );
+    }
+
+    #[test]
+    fn aba_em_teste_das_novidades_leva_pra_experimental() {
+        let mut a = main_app();
+        a.news = true;
+        let _ = a.update(Msg::NewsTesting(true));
+        assert!(a.news_testing);
+        let _ = a.update(Msg::OpenSettings(Tab::Experimental));
+        assert!(!a.news, "fecha as novidades");
+        assert_eq!(
+            a.config.seen_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(main_of(&mut a).settings, Some(Tab::Experimental));
+    }
+
+    #[test]
     fn novidades_fecham_no_ok_e_no_esc_e_gravam_a_versao() {
         for msg in [Msg::CloseNews, Msg::Escape] {
             let mut a = main_app();
@@ -5969,6 +6037,9 @@ mod tests {
         let _ = a.update(Msg::ToggleMembers);
         a.news = true;
         print(&a, "novidades");
+        a.news_testing = true;
+        print(&a, "novidades-em-teste");
+        a.news_testing = false;
         a.news = false;
 
         a.config.toggle_deafen();
@@ -5981,6 +6052,7 @@ mod tests {
             (Tab::Camera, "config-camera"),
             (Tab::Notifications, "config-notificacoes"),
             (Tab::Appearance, "config-aparencia"),
+            (Tab::Experimental, "config-experimental"),
             (Tab::About, "config-sobre"),
         ] {
             main_of(&mut a).settings = Some(tab);
