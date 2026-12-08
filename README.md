@@ -43,7 +43,7 @@ escolhido na primeira abertura.
   1 h.
 - **Sons** de entrar, sair, começar a transmitir e ligar ou desligar o mic e o fone.
 - **Conta:** foto e senha em Configurações › Perfil. Administradores criam e removem contas,
-  mexem nos canais e no webhook do "Chamar pessoas" em Configurações › Admin.
+  mexem nos canais em Configurações › Admin.
 - **Aparência:** tema claro ou escuro, borda de quem fala contínua ou recortada e fundo dos tiles
   chapado ou em degradê.
 - **Atualiza sozinho:** confere versão nova a cada 15 min, e a seta verde reinicia na nova. O
@@ -121,8 +121,7 @@ o seletor de tela do sistema (xdg-desktop-portal).
   deixa uns 10 dB a menos de ruído que o RNNoise, com a fala no mesmo volume.
 - **Perfil:** trocar a foto e a senha em Configurações › Perfil.
 - **Admin:** para administradores, Configurações › Admin cria e remove contas, define senha,
-  dá ou tira admin, cria, renomeia, ordena e apaga canais e configura o webhook do "Chamar
-  pessoas".
+  dá ou tira admin, cria, renomeia, ordena e apaga canais.
 - **Aparência:** tema claro ou escuro, borda de quem fala contínua ou recortada e fundo dos tiles
   chapado ou em degradê, em Configurações › Aparência.
 - **Imagens no chat** são encolhidas pra 1600 px em JPEG antes de enviar, como no site.

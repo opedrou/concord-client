@@ -1,4 +1,4 @@
-//! Aba Admin das configurações, só pra admin: usuários, canais e o webhook do "Chamar pessoas".
+//! Aba Admin das configurações, só pra admin: usuários e canais.
 //! Mesmo comportamento do painel do site (`app/admin`). Quem decide é o servidor; a tela só
 //! confere o que poupa uma ida (nome vazio, senha curta).
 use iced::widget::{Column, Row, button, column, text, text_input, toggler};
@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length, Task, Theme};
 
 use super::theme::{self, fg, fg2, green, red};
 use super::{Main, Msg as App};
-use crate::api::{AdminUser, Channel, ChannelKind, WebhookState};
+use crate::api::{AdminUser, Channel, ChannelKind};
 
 /// Mesmo mínimo do servidor (`PASSWORD_MIN_LENGTH`).
 const SENHA_MIN: usize = 12;
@@ -18,7 +18,6 @@ pub enum Field {
     NewChannel,
     /// Senha nova ou nome novo, de quem está em edição.
     Edit,
-    HookUrl,
 }
 
 /// O que apagar, na pergunta de confirmação.
@@ -37,11 +36,10 @@ pub(super) enum Edit {
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    /// Abriu a aba: busca usuários, canais e o webhook.
+    /// Abriu a aba: busca usuários e canais.
     Load,
     Users(Result<Vec<AdminUser>, String>),
     Channels(Result<Vec<Channel>, String>),
-    Hook(Result<WebhookState, String>),
     Field(Field, String),
     NewAdmin(bool),
     NewText(bool),
@@ -60,34 +58,20 @@ pub enum Msg {
     /// Fim de uma ação sobre usuário ou canal.
     UserDone(Result<(), String>),
     ChannelDone(Result<(), String>),
-    HookSave,
-    HookRemove,
-    HookSaved(Result<WebhookState, String>),
-    HookTest,
-    Tested(Result<(bool, String), String>),
-    GenSecret,
-    Secret(Result<String, String>),
 }
 
 #[derive(Debug, Default)]
 pub struct State {
     pub(super) users: Option<Result<Vec<AdminUser>, String>>,
-    pub(super) hook: Option<Result<WebhookState, String>>,
     pub(super) new_user: String,
     pub(super) new_pass: String,
     pub(super) new_admin: bool,
     pub(super) new_channel: String,
     /// Canal novo é de texto; o padrão é voz, como no site.
     pub(super) new_text: bool,
-    pub(super) hook_url: String,
     pub(super) edit: Option<Edit>,
-    /// Segredo recém-gerado: o servidor só mostra uma vez, então fica só na memória.
-    pub(super) secret: Option<String>,
-    /// Resultado do último "Salvar" ou "Testar" do webhook.
-    pub(super) note: Option<(bool, String)>,
     pub(super) users_error: Option<String>,
     pub(super) channels_error: Option<String>,
-    pub(super) hook_error: Option<String>,
 }
 
 pub fn action(msg: &Msg) -> Option<String> {
@@ -98,10 +82,6 @@ pub fn action(msg: &Msg) -> Option<String> {
             Msg::Confirm => "confirmou apagar no painel admin",
             Msg::CreateChannel => "criou um canal",
             Msg::Move(..) => "moveu um canal",
-            Msg::HookSave => "salvou o webhook",
-            Msg::HookRemove => "removeu o webhook",
-            Msg::HookTest => "testou o webhook",
-            Msg::GenSecret => "gerou o segredo do webhook",
             _ => return None,
         }
         .to_owned(),
@@ -144,11 +124,6 @@ fn load_channels(c: &crate::api::Client) -> Task<App> {
     })
 }
 
-fn load_hook(c: &crate::api::Client) -> Task<App> {
-    let c = c.clone();
-    Task::future(async move { App::Admin(Msg::Hook(c.webhook().await)) })
-}
-
 pub fn update(m: &mut Main, msg: Msg) -> Task<App> {
     let client = m.client.clone();
     let me = m.user.id;
@@ -156,11 +131,7 @@ pub fn update(m: &mut Main, msg: Msg) -> Task<App> {
     match msg {
         Msg::Load => {
             *s = State::default();
-            Task::batch([
-                load_users(&client),
-                load_channels(&client),
-                load_hook(&client),
-            ])
+            Task::batch([load_users(&client), load_channels(&client)])
         }
         Msg::Users(r) => {
             s.users = Some(r);
@@ -174,16 +145,11 @@ pub fn update(m: &mut Main, msg: Msg) -> Task<App> {
             s.channels_error = Some(e);
             Task::none()
         }
-        Msg::Hook(r) => {
-            s.hook = Some(r);
-            Task::none()
-        }
         Msg::Field(field, value) => {
             match (field, &mut s.edit) {
                 (Field::NewUser, _) => s.new_user = value,
                 (Field::NewPass, _) => s.new_pass = value,
                 (Field::NewChannel, _) => s.new_channel = value,
-                (Field::HookUrl, _) => s.hook_url = value,
                 (Field::Edit, Some(Edit::Reset(_, v) | Edit::Rename(_, v))) => *v = value,
                 (Field::Edit, _) => {}
             }
@@ -307,48 +273,6 @@ pub fn update(m: &mut Main, msg: Msg) -> Task<App> {
             };
             s.channels_error = None;
             go(async move { Msg::ChannelDone(client.reorder_channels(&order).await) })
-        }
-        Msg::HookSave => {
-            let url = s.hook_url.trim().to_owned();
-            (s.hook_error, s.note) = (None, None);
-            if url.is_empty() {
-                s.hook_error = Some("Cole a URL do webhook.".into());
-                return Task::none();
-            }
-            go(async move { Msg::HookSaved(client.set_webhook(Some(&url)).await) })
-        }
-        Msg::HookRemove => {
-            (s.hook_error, s.note) = (None, None);
-            go(async move { Msg::HookSaved(client.set_webhook(None).await) })
-        }
-        Msg::HookSaved(Ok(state)) => {
-            s.hook = Some(Ok(state));
-            s.hook_url.clear();
-            s.note = Some((true, "Webhook salvo.".into()));
-            Task::none()
-        }
-        Msg::HookSaved(Err(e)) | Msg::Secret(Err(e)) | Msg::Tested(Err(e)) => {
-            s.hook_error = Some(e);
-            Task::none()
-        }
-        Msg::HookTest => {
-            (s.hook_error, s.note) = (None, None);
-            go(async move { Msg::Tested(client.webhook_test().await) })
-        }
-        Msg::Tested(Ok(result)) => {
-            s.note = Some(result);
-            Task::none()
-        }
-        Msg::GenSecret => {
-            (s.hook_error, s.secret, s.note) = (None, None, None);
-            go(async move { Msg::Secret(client.webhook_secret().await) })
-        }
-        Msg::Secret(Ok(secret)) => {
-            s.secret = Some(secret);
-            if let Some(Ok(h)) = &mut s.hook {
-                h.has_secret = true;
-            }
-            Task::none()
         }
     }
 }
@@ -577,97 +501,11 @@ fn channels_section<'a>(m: &'a Main) -> Element<'a, App> {
         .into()
 }
 
-fn hook_section<'a>(m: &'a Main) -> Element<'a, App> {
-    let s = &m.admin;
-    let state = match &s.hook {
-        None => hint("Carregando…"),
-        Some(Err(e)) => column![
-            text(e).size(14).color(red()),
-            small("Tentar de novo", theme::outline, Msg::Load)
-        ]
-        .spacing(8)
-        .into(),
-        Some(Ok(h)) if h.configured => text(match &h.host {
-            Some(host) => format!("Configurado — {host}"),
-            None => "Configurado".to_owned(),
-        })
-        .size(14)
-        .color(fg())
-        .into(),
-        Some(Ok(_)) => hint("Nenhum webhook configurado."),
-    };
-    let ready = matches!(&s.hook, Some(Ok(h)) if h.configured);
-    let has_secret = matches!(&s.hook, Some(Ok(h)) if h.has_secret);
-    let mut save = vec![small("Salvar", theme::primary, Msg::HookSave)];
-    if ready {
-        save.push(small("Remover", theme::outline, Msg::HookRemove));
-        save.push(small("Testar", theme::outline, Msg::HookTest));
-    }
-    let note = s.note.as_ref().map(|(ok, msg)| {
-        text(msg.as_str())
-            .size(13)
-            .color(if *ok { fg2() } else { red() })
-    });
-    let secret_box = s.secret.as_ref().map(|secret| {
-        column![
-            text("Copie agora: este valor não aparece de novo. Se perder, gere outro e atualize o destino.")
-                .size(13)
-                .color(red()),
-            text(secret.as_str()).size(13).color(fg()),
-        ]
-        .spacing(4)
-    });
-    column![
-        heading("Webhook de chamada"),
-        hint(
-            "Endereço https que o botão de chamar pessoas aciona (n8n, Home Assistant, script \
-             próprio). Como a URL costuma trazer um token, ela nunca é mostrada de volta, só o destino."
-        ),
-        state,
-        input(
-            if ready {
-                "Substituir pela URL (https://…)"
-            } else {
-                "URL do webhook (https://…)"
-            },
-            &s.hook_url,
-            Field::HookUrl,
-            false
-        ),
-        actions(save),
-    ]
-    .push(note)
-    .push(error(&s.hook_error))
-    .push(heading("Segredo de assinatura"))
-    .push(hint(
-        "Todo POST vai assinado com HMAC-SHA256 nos headers X-Concord-Timestamp e \
-         X-Concord-Signature. Cole o segredo no destino pra ele conferir que a chamada veio daqui.",
-    ))
-    .push(hint(if has_secret {
-        "Segredo configurado. Gerar de novo invalida o atual."
-    } else {
-        "Nenhum segredo. Gere um antes de testar."
-    }))
-    .push(row_of(small(
-        if has_secret {
-            "Gerar novo segredo"
-        } else {
-            "Gerar segredo"
-        },
-        theme::outline,
-        Msg::GenSecret,
-    )))
-    .push(secret_box)
-    .spacing(10)
-    .into()
-}
-
 pub fn panel(m: &Main) -> Element<'_, App> {
     column![
         text("Admin").size(20).font(theme::DISPLAY),
         users_section(m),
         channels_section(m),
-        hook_section(m),
     ]
     .spacing(28)
     .width(Length::Fill)

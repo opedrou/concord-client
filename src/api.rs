@@ -864,15 +864,6 @@ pub struct AdminUser {
     pub is_admin: bool,
 }
 
-/// Estado do webhook de "Chamar pessoas": o servidor nunca devolve a URL, só o destino.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct WebhookState {
-    pub configured: bool,
-    pub host: Option<String>,
-    pub has_secret: bool,
-}
-
 const OFFLINE: &str = "Sem conexão com o servidor.";
 const INESPERADO: &str = "O servidor respondeu algo inesperado.";
 
@@ -897,7 +888,6 @@ fn admin_error(status: StatusCode, body: &[u8]) -> String {
         }
         ("username_taken", _) => "Já existe um usuário com esse nome.".into(),
         ("slug_taken", _) => "Já existe um canal com esse identificador.".into(),
-        ("invalid_url", _) => "URL inválida. Precisa ser um endereço https:// completo.".into(),
         ("last_admin", _) => {
             "Essa ação deixaria o sistema sem nenhum administrador. Promova outra pessoa antes."
                 .into()
@@ -906,42 +896,6 @@ fn admin_error(status: StatusCode, body: &[u8]) -> String {
         ("password_too_weak", _) => "A senha é fraca demais. Escolha outra.".into(),
         (code, _) => format!("Erro inesperado ({code})."),
     }
-}
-
-/// Resultado do "Testar webhook": o disparo pode falhar com o servidor respondendo 200.
-pub fn webhook_test_message(body: &[u8]) -> Result<(bool, String), String> {
-    #[derive(Deserialize)]
-    struct Body {
-        ok: bool,
-        status: Option<u16>,
-        error: Option<String>,
-    }
-    let b: Body = serde_json::from_slice(body).map_err(|_| INESPERADO.to_owned())?;
-    if b.ok {
-        return Ok((
-            true,
-            format!("Webhook respondeu {}. Deu certo.", b.status.unwrap_or(200)),
-        ));
-    }
-    let msg = match b.error.as_deref() {
-        Some("not_configured") => "Nenhum webhook configurado.".to_owned(),
-        Some("no_secret") => {
-            "Gere o segredo antes de testar — sem ele o POST não pode ser assinado.".to_owned()
-        }
-        Some("blocked") => "Destino recusado: precisa ser https e apontar para um endereço \
-            público (IP privado, loopback ou link-local é bloqueado)."
-            .to_owned(),
-        Some("redirect") => "O webhook respondeu com um redirecionamento, e redirecionamento \
-            não é seguido. Configure a URL final."
-            .to_owned(),
-        Some("timeout") => "O webhook não respondeu a tempo.".to_owned(),
-        Some("network") => "Não foi possível alcançar o webhook (DNS ou conexão).".to_owned(),
-        _ => match b.status {
-            Some(s) => format!("O webhook respondeu {s} — ele recebeu o POST, mas não aceitou."),
-            None => "Falha ao disparar o webhook.".to_owned(),
-        },
-    };
-    Ok((false, msg))
 }
 
 fn admin_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
@@ -1042,35 +996,6 @@ impl Client {
         self.admin(self.authed(self.http.delete(url)))
             .await
             .map(drop)
-    }
-
-    pub async fn webhook(&self) -> Result<WebhookState, String> {
-        admin_json(&self.admin(self.get("/api/settings/webhook")).await?)
-    }
-
-    /// `None` remove o webhook.
-    pub async fn set_webhook(&self, url: Option<&str>) -> Result<WebhookState, String> {
-        let req = self
-            .authed(self.http.put(format!("{}/api/settings/webhook", self.base)))
-            .json(&json!({ "url": url }));
-        admin_json(&self.admin(req).await?)
-    }
-
-    /// Gera (ou troca) o segredo HMAC. É a única vez que o servidor mostra o valor.
-    pub async fn webhook_secret(&self) -> Result<String, String> {
-        #[derive(Deserialize)]
-        struct Body {
-            secret: String,
-        }
-        let body = self
-            .admin(self.post("/api/settings/webhook/secret"))
-            .await?;
-        admin_json::<Body>(&body).map(|b| b.secret)
-    }
-
-    /// Dispara um POST assinado de teste: (deu certo, frase).
-    pub async fn webhook_test(&self) -> Result<(bool, String), String> {
-        webhook_test_message(&self.admin(self.post("/api/settings/webhook/test")).await?)
     }
 }
 
@@ -1519,37 +1444,10 @@ mod admin_tests {
             e(409, r#"{"error":"slug_taken"}"#),
             "Já existe um canal com esse identificador."
         );
-        assert!(e(400, r#"{"error":"invalid_url"}"#).contains("https://"));
         let fraca = r#"{"error":"password_too_weak","reason":"Senha comum demais."}"#;
         assert_eq!(e(400, fraca), "Senha comum demais.", "traz o motivo pronto");
         assert_eq!(e(500, "<html>"), "Erro inesperado (500).");
         assert_eq!(e(418, r#"{"error":"xis"}"#), "Erro inesperado (xis).");
-    }
-
-    #[test]
-    fn teste_do_webhook_conta_como_foi() {
-        let r = |b: &str| webhook_test_message(b.as_bytes()).unwrap();
-        assert_eq!(
-            r(r#"{"ok":true,"status":204}"#),
-            (true, "Webhook respondeu 204. Deu certo.".into())
-        );
-        let barrado = r(r#"{"ok":false,"error":"blocked"}"#);
-        assert!(barrado.1.starts_with("Destino recusado"));
-        assert!(
-            r(r#"{"ok":false,"error":"no_secret"}"#)
-                .1
-                .contains("segredo")
-        );
-        assert!(r(r#"{"ok":false,"status":401}"#).1.contains("401"));
-        assert!(webhook_test_message(b"nao e json").is_err());
-    }
-
-    #[test]
-    fn estado_do_webhook_le_o_json_do_servidor() {
-        let json = r#"{"configured":true,"host":"h.exemplo","hasSecret":false}"#;
-        let s: WebhookState = serde_json::from_str(json).unwrap();
-        assert_eq!(s.host.as_deref(), Some("h.exemplo"));
-        assert!(s.configured && !s.has_secret);
     }
 
     /// Contra o site local, sem tocar na conta de login nem em nada que já exista:
@@ -1564,15 +1462,6 @@ mod admin_tests {
             .await
             .expect("login");
         let c = Client::new(&base, Some(cookie));
-        // A URL e o segredo não voltam pela API: quem roda guarda os dois e restaura depois, e
-        // avisa com CONCORD_WEBHOOK_SOBRESCREVER=1.
-        let inicial = c.webhook().await.unwrap();
-        assert!(
-            (!inicial.configured && !inicial.has_secret)
-                || std::env::var("CONCORD_WEBHOOK_SOBRESCREVER").is_ok(),
-            "o site local já tem webhook: guarde a URL e o segredo e avise com \
-             CONCORD_WEBHOOK_SOBRESCREVER=1"
-        );
         let pass = "bancada-senha-longa-1";
 
         // Usuário: criar, tornar admin, definir senha, tirar admin, remover.
@@ -1635,25 +1524,6 @@ mod admin_tests {
         let fim: Vec<i64> = c.channels().await.unwrap().iter().map(|c| c.id).collect();
         assert_eq!(fim, antes, "a lista volta ao que era");
 
-        // Webhook: salvar, ver só o destino, gerar segredo, testar, remover.
-        let invalido = c
-            .set_webhook(Some("http://exemplo.com/x"))
-            .await
-            .unwrap_err();
-        assert!(invalido.contains("https://"), "{invalido}");
-        let st = c
-            .set_webhook(Some("https://hook.exemplo.invalid/abc?token=x"))
-            .await
-            .unwrap();
-        assert!(st.configured);
-        assert_eq!(st.host.as_deref(), Some("hook.exemplo.invalid"));
-        let segredo = c.webhook_secret().await.unwrap();
-        assert!(segredo.len() >= 32, "segredo curto demais");
-        assert!(c.webhook().await.unwrap().has_secret);
-        let (ok, frase) = c.webhook_test().await.unwrap();
-        assert!(!ok, "o destino de teste não existe: {frase}");
-        println!("ADMIN teste do webhook: {frase}");
-        assert!(!c.set_webhook(None).await.unwrap().configured);
         println!("ADMIN ok");
     }
 }

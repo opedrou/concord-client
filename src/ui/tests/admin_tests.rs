@@ -1,6 +1,6 @@
 //! Testes da aba Admin. Ficam dentro de `ui::tests` pra usar os mesmos apoios.
 use super::*;
-use crate::api::{AdminUser, WebhookState};
+use crate::api::AdminUser;
 use admin::{Edit, Field, Target};
 use iced_test::selector::Candidate;
 
@@ -149,32 +149,6 @@ fn mover_troca_com_o_vizinho_e_para_nas_pontas() {
     assert_eq!(admin::moved(&[1, 2, 3], 2, 1), None);
 }
 
-#[test]
-fn segredo_novo_aparece_e_marca_que_tem() {
-    let mut a = admin_app();
-    adm(&mut a, admin::Msg::Hook(Ok(WebhookState::default())));
-    adm(&mut a, admin::Msg::Secret(Ok("abc123segredo".into())));
-    assert!(matches!(
-        &state(&mut a).hook,
-        Some(Ok(h)) if h.has_secret
-    ));
-    let mut ui = simulador(&a);
-    assert!(
-        ui.find("abc123segredo").is_ok(),
-        "o segredo aparece na tela"
-    );
-}
-
-#[test]
-fn salvar_webhook_sem_url_pede_a_url() {
-    let mut a = admin_app();
-    adm(&mut a, admin::Msg::HookSave);
-    assert_eq!(
-        state(&mut a).hook_error.as_deref(),
-        Some("Cole a URL do webhook.")
-    );
-}
-
 /// Janela estreita: os botões quebram de linha em vez de se sobrepor.
 #[test]
 fn botoes_do_admin_nao_se_sobrepoem_em_janela_estreita() {
@@ -257,25 +231,14 @@ pub(super) fn prints() {
         is_admin: true,
     });
     adm(&mut a, admin::Msg::Users(Ok(gente)));
-    adm(
-        &mut a,
-        admin::Msg::Hook(Ok(WebhookState {
-            configured: true,
-            host: Some("hook.exemplo.com".into()),
-            has_secret: true,
-        })),
-    );
     print(&a, "config-admin", grande);
     print(&a, "config-admin-estreita", estreita);
     let janela = iced::Size::new(540.0, 700.0);
     print_scrolled(&a, "config-admin-canais", janela, 12.0);
-    print_scrolled(&a, "config-admin-webhook", janela, 30.0);
-    // Resetando senha, apagando, renomeando, com erro e com o segredo novo.
+    // Resetando senha, apagando, renomeando e com erro.
     adm(&mut a, admin::Msg::ResetStart(2));
     adm(&mut a, admin::Msg::Field(Field::Edit, "curta".into()));
     adm(&mut a, admin::Msg::EditSave);
-    let segredo = "9f2c0e5a7b1d4c3e8a6f0b2d4e6a8c1f".to_owned();
-    adm(&mut a, admin::Msg::Secret(Ok(segredo)));
     print(&a, "config-admin-senha", estreita);
     adm(&mut a, admin::Msg::Ask(Target::User(3)));
     let erro = "Essa ação deixaria o sistema sem nenhum administrador. Promova outra pessoa antes.";
