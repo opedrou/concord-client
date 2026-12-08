@@ -28,8 +28,8 @@ const COLUNA: f32 = 400.0;
 const CARTAO: f32 = 380.0;
 const FACES: usize = 6;
 
-const EYE: &[u8] = include_bytes!("../../assets/icons/eye.svg");
-const EYE_OFF: &[u8] = include_bytes!("../../assets/icons/eye-off.svg");
+pub(super) const EYE: &[u8] = include_bytes!("../../assets/icons/eye.svg");
+pub(super) const EYE_OFF: &[u8] = include_bytes!("../../assets/icons/eye-off.svg");
 
 fn page<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
     container(center(content)).style(theme::fill(BG)).into()
@@ -310,6 +310,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         column![
             item("Servidor", Tab::Server),
             item("Conta", Tab::Account),
+            item("Perfil", Tab::Profile),
             item("Voz", Tab::Voice),
             item("Notificações", Tab::Notifications),
             item("Soundboard", Tab::Soundboard),
@@ -324,6 +325,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
     let panel = match tab {
         Tab::Server => server_panel(m),
         Tab::Account => account_panel(m),
+        Tab::Profile => super::profile::panel(m),
         Tab::Voice => voice_panel(m, config),
         Tab::Notifications => notifications_panel(config),
         Tab::Soundboard => super::board::library_panel(m),

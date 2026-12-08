@@ -14,6 +14,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use livekit::{
     DataPacket, DisconnectReason, Room, RoomEvent, RoomOptions,
+    data_stream::api::SendTextOptions,
     options::TrackPublishOptions,
     participant::{ConnectionQuality, LocalParticipant, Participant},
     publication::{LocalTrackPublication, RemoteTrackPublication},
@@ -43,6 +44,7 @@ use crate::config::Config;
 use crate::health::{self, Alive};
 use crate::share::{self, Capturer, Choice, Quality};
 use crate::soundboard::{self, Wire};
+use crate::talk;
 
 pub(crate) mod stats;
 
@@ -121,6 +123,8 @@ pub enum Event {
     },
     /// Alguém apertou o "Parar" da soundboard.
     SoundStop,
+    /// Mensagem do chat da call, do site ou de outro app.
+    Chat(talk::Line),
     /// Último evento da call.
     Ended(End),
 }
@@ -134,6 +138,8 @@ enum Cmd {
     Watch(Option<String>),
     /// Mensagem da soundboard já pronta, pra todos. Sem sala, se perde, como no site.
     Soundboard(Vec<u8>),
+    /// Mensagem do chat da call: o id, que a tela também usa, e o texto.
+    Chat(String, String),
     Leave,
     /// Queda simulada pelo SDK, pra bancada.
     #[cfg(test)]
@@ -419,6 +425,12 @@ impl Call {
     /// Toca um som pra todos. Quem manda toca o próprio som: a mensagem não volta.
     pub fn play_sound(&self, sound: &api::Sound) {
         let _ = self.cmd.send(Cmd::Soundboard(Wire::play(sound)));
+    }
+
+    /// Manda uma mensagem pro chat da call, como o chat do site. Quem manda põe a própria
+    /// linha na tela: a mensagem não volta.
+    pub fn send_chat(&self, id: String, text: String) {
+        let _ = self.cmd.send(Cmd::Chat(id, text));
     }
 
     /// Corta os sons da soundboard na máquina de todo mundo.
@@ -771,7 +783,7 @@ impl Ctl {
                     Some(Cmd::MutedPeople(p)) => self.people = p,
                     Some(Cmd::Focus(f)) => self.focus = f,
                     Some(Cmd::Watch(w)) => self.watching = w,
-                    Some(Cmd::Soundboard(_)) => {}
+                    Some(Cmd::Soundboard(_) | Cmd::Chat(..)) => {}
                     #[cfg(test)]
                     Some(Cmd::Simulate(_)) => {}
                 }
@@ -1091,6 +1103,7 @@ impl Task {
                         self.refresh(s);
                     }
                     Some(Cmd::Soundboard(payload)) => s.send_sound(payload),
+                    Some(Cmd::Chat(id, text)) => s.send_chat(id, text),
                     #[cfg(test)]
                     Some(Cmd::Simulate(scenario)) => {
                         let _ = s.room.simulate_scenario(scenario).await;
@@ -1290,6 +1303,43 @@ impl Task {
                         self.emit(Event::SoundStop);
                     }
                     None => log!("soundboard: mensagem que não entendi de {identity}"),
+                }
+            }
+            RoomEvent::TextStreamOpened {
+                reader,
+                topic,
+                participant_identity,
+            } if topic == talk::TOPIC => {
+                let identity = participant_identity.to_string();
+                let name = s
+                    .room
+                    .remote_participants()
+                    .get(participant_identity)
+                    .map(|p| p.name())
+                    .unwrap_or_default();
+                if let Some(reader) = reader.take() {
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        if let Some(line) =
+                            talk::read(reader, &identity, &sender(&identity, &name)).await
+                        {
+                            let _ = tx.send(Event::Chat(line));
+                        }
+                    });
+                }
+            }
+            RoomEvent::DataReceived {
+                payload,
+                topic: Some(topic),
+                participant,
+                ..
+            } if topic == talk::LEGACY_TOPIC => {
+                let (identity, name) = participant
+                    .as_ref()
+                    .map(|p| (p.identity().to_string(), p.name()))
+                    .unwrap_or_default();
+                if let Some(line) = talk::legacy(payload, &identity, &sender(&identity, &name)) {
+                    self.emit(Event::Chat(line));
                 }
             }
             RoomEvent::RoomUpdated { .. } => self.set_recording(s),
@@ -1639,6 +1689,19 @@ impl Session {
             };
             if let Err(e) = me.publish_data(packet).await {
                 log!("soundboard: mensagem não saiu: {e}");
+            }
+        });
+    }
+
+    /// Mensagem do chat da call pra todos, como o site: um text stream em `lk.chat`. O `id`
+    /// é o do stream, o mesmo que a tela deu à própria linha.
+    fn send_chat(&self, id: String, text: String) {
+        let me = self.room.local_participant();
+        tokio::spawn(async move {
+            let mut options = SendTextOptions::new_with_topic(talk::TOPIC);
+            options.id = Some(id);
+            if let Err(e) = me.send_text(&text, options).await {
+                log!("chat da call: mensagem não saiu: {e}");
             }
         });
     }

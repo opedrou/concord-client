@@ -24,6 +24,7 @@ mod session;
 mod share;
 mod soundboard;
 mod sse;
+mod talk;
 mod tray;
 mod ui;
 mod update;

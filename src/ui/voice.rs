@@ -10,6 +10,7 @@ use iced::{Point, Size};
 use super::board::Board;
 use super::drawn;
 use super::sounds::Cues;
+use super::talk::Talk;
 use crate::api::{self, Participant};
 use crate::audio::{Engine, Meter, MicFrames};
 use crate::call::{Call, End, Live};
@@ -145,6 +146,8 @@ pub struct ActiveCall {
     from_theater: bool,
     /// A transmissão que eu assistia parou: o cartaz com o último quadro.
     pub ended: Option<Ended>,
+    /// Painel e mensagens do chat da call.
+    pub talk: Talk,
 }
 
 /// Modo foco: cala a voz de todos menos de `allowed`, só pra mim. Não mexe nos volumes.
@@ -224,6 +227,7 @@ impl ActiveCall {
             foco: Foco::default(),
             from_theater: false,
             ended: None,
+            talk: Talk::default(),
         }
     }
 
@@ -336,6 +340,7 @@ impl ActiveCall {
             || self.share_menu
             || self.people.is_some()
             || self.board.open
+            || self.talk.open
             || matches!(self.share, share::State::Choosing | share::State::Failed)
     }
 
@@ -346,6 +351,7 @@ impl ActiveCall {
             || self.share_menu
             || self.people.is_some()
             || self.board.open
+            || self.talk.open
     }
 
     pub fn attach(&mut self, call: Call, engine: Engine) {

@@ -592,6 +592,7 @@ pub fn update(m: &mut Main, config: &Config, msg: Msg) -> Task<App> {
             // Um painel por vez.
             (call.volume_panel, call.share_panel, call.share_menu) = (None, false, false);
             call.people = None;
+            call.talk.open = false;
             call.board.open = true;
             list(call, client)
         }

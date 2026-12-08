@@ -26,6 +26,9 @@ const JUNTA_MS: i64 = 5 * 60 * 1000;
 const MINIATURA: (u32, u32) = (800, 600);
 const MAX_LADO_ORIGINAL: u32 = 8192;
 const MAX_DECODIFICADO: u64 = 256 * 1024 * 1024;
+/// Anexo de imagem: no máximo 1600 px no lado maior e JPEG a 85%, como o site.
+const LADO_ANEXO: u32 = 1600;
+const QUALIDADE_ANEXO: u8 = 85;
 
 /// O que está na tela, em ordem de id, que é a ordem de chegada no servidor.
 #[derive(Debug, Default)]
@@ -203,9 +206,8 @@ impl Window {
     }
 }
 
-/// Imagem do anexo reduzida pra caber na mensagem, em RGBA. Os limites barram imagem pequena
-/// em bytes e gigante na memória, como no avatar.
-pub fn thumbnail(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// Decodifica com teto de lado e de memória: o arquivo vem de fora.
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -214,7 +216,13 @@ pub fn thumbnail(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     limits.max_image_height = Some(MAX_LADO_ORIGINAL);
     limits.max_alloc = Some(MAX_DECODIFICADO);
     reader.limits(limits);
-    let mut picture = reader.decode().ok()?;
+    reader.decode().ok()
+}
+
+/// Imagem do anexo reduzida pra caber na mensagem, em RGBA. Os limites barram imagem pequena
+/// em bytes e gigante na memória, como no avatar.
+pub fn thumbnail(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut picture = decode(bytes)?;
     let (w, h) = MINIATURA;
     if picture.width() > w || picture.height() > h {
         picture = picture.resize(w, h, FilterType::Triangle);
@@ -222,6 +230,30 @@ pub fn thumbnail(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let rgba = picture.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some((w, h, rgba.into_raw()))
+}
+
+/// Imagem do anexo como o site manda: lado maior até [`LADO_ANEXO`] e sempre JPEG. O que não
+/// decodifica (vídeo, pdf, imagem enorme) volta como veio.
+pub fn shrink_image(bytes: Vec<u8>) -> Vec<u8> {
+    jpeg(&bytes, LADO_ANEXO).unwrap_or(bytes)
+}
+
+/// JPEG a 85% com o lado maior até `lado`. O que tem transparência fica sobre branco; o JPEG
+/// do canvas do site põe preto. `None` se não é imagem que abra.
+pub fn jpeg(bytes: &[u8], lado: u32) -> Option<Vec<u8>> {
+    use image::{Rgba, RgbaImage, codecs::jpeg::JpegEncoder, imageops};
+    let mut picture = decode(bytes)?;
+    if picture.width().max(picture.height()) > lado {
+        picture = picture.resize(lado, lado, FilterType::Lanczos3);
+    }
+    let mut flat = RgbaImage::from_pixel(picture.width(), picture.height(), Rgba([255; 4]));
+    imageops::overlay(&mut flat, &picture.into_rgba8(), 0, 0);
+    let rgb = image::DynamicImage::ImageRgba8(flat).into_rgb8();
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, QUALIDADE_ANEXO)
+        .encode_image(&rgb)
+        .ok()?;
+    Some(out)
 }
 
 /// Extensões que o servidor grava pelos bytes do arquivo (`lib/uploads.ts`). Fora delas vira
@@ -438,6 +470,7 @@ pub fn read_attachment(path: &Path) -> Result<(String, Vec<u8>), String> {
         return Err("O arquivo está vazio.".to_owned());
     }
     let bytes = std::fs::read(path).map_err(|_| "Não foi possível ler o arquivo.".to_owned())?;
+    let bytes = shrink_image(bytes);
     let name = path
         .file_name()
         .map_or_else(|| "arquivo".into(), |n| n.to_string_lossy().into_owned());
@@ -848,5 +881,46 @@ mod tests {
         assert_eq!(thumbnail(&png(40, 30)).map(|t| (t.0, t.1)), Some((40, 30)));
         assert!(thumbnail(&png(9000, 2)).is_none());
         assert!(thumbnail(b"nada de imagem").is_none());
+    }
+
+    #[test]
+    fn anexo_de_imagem_encolhe_pra_1600_e_vira_jpeg() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+        let png = |w, h, px| {
+            let mut out = Vec::new();
+            RgbaImage::from_pixel(w, h, Rgba(px))
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let dims = |b: &[u8]| {
+            let r = ImageReader::new(Cursor::new(b))
+                .with_guessed_format()
+                .unwrap();
+            assert_eq!(r.format(), Some(ImageFormat::Jpeg));
+            let i = r.decode().unwrap();
+            (i.width(), i.height())
+        };
+        assert_eq!(
+            dims(&shrink_image(png(3200, 800, [9, 9, 9, 255]))),
+            (1600, 400)
+        );
+        assert_eq!(
+            dims(&shrink_image(png(600, 1800, [9, 9, 9, 255]))),
+            (533, 1600)
+        );
+        assert_eq!(dims(&shrink_image(png(40, 30, [9, 9, 9, 255]))), (40, 30));
+        let clear = shrink_image(png(8, 8, [0, 0, 0, 0]));
+        let px = image::load_from_memory(&clear).unwrap().into_rgb8();
+        assert!(
+            px.get_pixel(4, 4).0.iter().all(|c| *c > 240),
+            "transparente vira branco"
+        );
+        assert_eq!(shrink_image(b"%PDF-1.7 texto".to_vec()), b"%PDF-1.7 texto");
+        assert_eq!(
+            shrink_image(png(9000, 2, [0; 4])),
+            png(9000, 2, [0; 4]),
+            "gigante passa direto"
+        );
     }
 }

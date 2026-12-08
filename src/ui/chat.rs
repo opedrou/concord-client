@@ -714,12 +714,13 @@ fn upload(client: Client, channel: i64, path: PathBuf, temporary: bool) -> Task<
     Task::run(run, move |msg| App::Chat(channel, msg))
 }
 
-/// Chave da assinatura: o canal. O cliente vai junto, mas não muda enquanto o chat existe.
+/// Chave da assinatura: o canal e a sessão do cliente.
 struct Feed(Client, i64);
 
 impl Hash for Feed {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.1.hash(state);
+        // O cookie entra: trocar a senha dá um novo, e a assinatura velha não entra mais.
+        (self.1, self.0.session_key()).hash(state);
     }
 }
 
@@ -1495,7 +1496,7 @@ fn relative(at: chrono::NaiveDateTime, today: chrono::NaiveDate) -> String {
     }
 }
 
-fn clock(ms: i64) -> String {
+pub(super) fn clock(ms: i64) -> String {
     use chrono::{DateTime, Local};
     DateTime::from_timestamp_millis(ms)
         .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
