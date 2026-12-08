@@ -1355,12 +1355,16 @@ impl App {
             }
             // Clicado com o motor ainda abrindo: liga quando ele abrir.
             Msg::Monitor(on) => {
-                if let Screen::Main(m) = &mut self.screen
-                    && m.call.is_none()
-                {
+                if let Screen::Main(m) = &mut self.screen {
                     m.monitor = on;
-                    if let Probe::On(engine, _) = &m.probe {
-                        engine.set_monitor(on);
+                    match (&m.call, &m.probe) {
+                        (Some(call), _) => {
+                            if let Some(engine) = &call.engine {
+                                engine.set_call_monitor(on);
+                            }
+                        }
+                        (None, Probe::On(engine, _)) => engine.set_monitor(on),
+                        _ => {}
                     }
                 }
                 Task::none()
@@ -2136,12 +2140,13 @@ impl App {
         if !is_voice || same || m.closing.is_some() {
             return Task::none();
         }
+        // Dois motores abertos ao mesmo tempo brigam pelo mic. Antes de soltar a call velha:
+        // o retorno dela sai do motor dela.
+        m.stop_probe();
         if let Some(old) = m.call.take() {
             old.leave();
         }
         (m.notice, m.notice_retry) = (None, None);
-        // Dois motores abertos ao mesmo tempo brigam pelo mic.
-        m.stop_probe();
         m.next_call += 1;
         let id = m.next_call;
         m.call = Some(ActiveCall::new(id, slug.clone()));
@@ -2179,6 +2184,9 @@ impl App {
             }
         };
         engine.set_deafened(self.config.deafened);
+        if m.monitor {
+            engine.set_call_monitor(true);
+        }
         let (call, events) = Call::join(
             m.client.clone(),
             active.slug.clone(),
@@ -2256,6 +2264,7 @@ impl App {
             engine.play(Effect::Leave);
         }
         let slug = m.call.as_ref().map(|c| c.slug.clone());
+        m.monitor_off();
         m.call = None;
         let closing = m.closing.take();
         m.notice = voice::end_notice(end).map(str::to_owned);
@@ -2272,9 +2281,11 @@ impl App {
     /// Sair da call deixa a tela na home na hora; o `Ended(Left)` que vem depois é
     /// ignorado porque a call já não existe.
     fn leave_call(&mut self) {
-        if let Screen::Main(m) = &mut self.screen
-            && let Some(active) = m.call.take()
-        {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        m.monitor_off();
+        if let Some(active) = m.call.take() {
             if let Some(engine) = &active.engine {
                 engine.play(Effect::Leave);
             }
@@ -2731,10 +2742,20 @@ impl Main {
     }
 
     fn stop_probe(&mut self) {
+        self.monitor_off();
         self.probe = Probe::Off;
-        self.monitor = false;
         self.level = MANUAL_MIN_DB;
         self.open = false;
+    }
+
+    /// Desliga o "Ouvir minha voz". O do motor de teste cai junto com ele; o da call tem de
+    /// sair do motor, que segue aberto.
+    fn monitor_off(&mut self) {
+        if std::mem::take(&mut self.monitor)
+            && let Some(engine) = self.call.as_ref().and_then(|c| c.engine.as_ref())
+        {
+            engine.set_call_monitor(false);
+        }
     }
 
     /// Conferência de atualização no meio: o botão do Sobre espera ela acabar.
@@ -5487,7 +5508,7 @@ mod tests {
     }
 
     #[test]
-    fn ouvir_minha_voz_cai_com_o_motor_de_teste_e_nao_existe_na_call() {
+    fn ouvir_minha_voz_cai_com_o_motor_de_teste() {
         let mut a = voice_tab();
         let _ = a.update(Msg::Monitor(true));
         assert!(main_of(&mut a).monitor, "espera o motor abrir");
@@ -5497,10 +5518,36 @@ mod tests {
         let _ = a.update(Msg::Monitor(true));
         let _ = a.update(Msg::CloseSettings);
         assert!(!main_of(&mut a).monitor, "fechou o modal");
+    }
 
+    /// Na call, o retorno vai pro motor da call, sem atraso extra, e sai dele ao fechar as
+    /// configurações e ao sair da call: o motor segue aberto, e a voz seguiria no fone.
+    #[test]
+    fn ouvir_minha_voz_na_call_liga_e_desliga_no_motor_da_call() {
+        use crate::audio::Command;
+        let retornos = |r: &std::sync::mpsc::Receiver<Command>| -> Vec<Option<usize>> {
+            r.try_iter()
+                .filter_map(|c| match c {
+                    Command::Monitor(b) => Some(b),
+                    _ => None,
+                })
+                .collect()
+        };
         let mut a = in_call(&["Ana"]);
+        let (engine, recebido) = Engine::fake();
+        call_of(&mut a).engine = Some(engine);
         let _ = a.update(Msg::OpenSettings(Tab::Voice));
         let _ = a.update(Msg::Monitor(true));
+        assert!(main_of(&mut a).monitor);
+        assert_eq!(retornos(&recebido), [Some(0)], "na call, sem atraso extra");
+        let _ = a.update(Msg::CloseSettings);
+        assert!(!main_of(&mut a).monitor);
+        assert_eq!(retornos(&recebido), [None], "fechou o modal");
+
+        let _ = a.update(Msg::OpenSettings(Tab::Voice));
+        let _ = a.update(Msg::Monitor(true));
+        let _ = a.update(Msg::Leave);
+        assert_eq!(retornos(&recebido), [Some(0), None], "saiu da call");
         assert!(!main_of(&mut a).monitor);
     }
 

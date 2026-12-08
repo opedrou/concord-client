@@ -723,19 +723,22 @@ fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     .into()
 }
 
-/// "Ouvir minha voz", na aba Voz e no modificador de voz. Só sem call: o motor de teste é
-/// quem leva o mic pra saída.
+/// "Ouvir minha voz", na aba Voz e no modificador de voz. Sem call, o motor de teste devolve
+/// o mic meio segundo depois; na call, o que vai pra sala volta na hora.
 pub(super) fn monitor(m: &Main) -> Option<Element<'_, Msg>> {
-    (m.call.is_none() && !matches!(m.probe, Probe::Failed)).then(|| {
+    let hint = if m.call.is_some() {
+        "Use fone pra não dar microfonia. Você ouve o que vai pra sala, já com os efeitos."
+    } else {
+        "Use fone pra não dar microfonia. Sua voz volta meio segundo depois."
+    };
+    (m.call.is_some() || !matches!(m.probe, Probe::Failed)).then(|| {
         column![
             toggler(m.monitor)
                 .label("Ouvir minha voz")
                 .on_toggle(Msg::Monitor)
                 .size(20)
                 .text_size(14.4),
-            text("Use fone pra não dar microfonia. Sua voz volta meio segundo depois.")
-                .size(13)
-                .color(fg2()),
+            text(hint).size(13).color(fg2()),
         ]
         .spacing(8)
         .into()

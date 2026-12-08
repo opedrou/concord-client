@@ -15,8 +15,12 @@ const MAX_GAIN: f32 = 2.0;
 const DEFAULT_SLIDER: u8 = 71;
 /// Volume padrão dos sons de interface no site (`DEFAULT_SOUND_VOLUME`).
 const EFFECT_GAIN: f32 = 0.6;
-/// Atraso do [`Echo`], em blocos de 10 ms: meio segundo pra ouvir o que acabou de falar.
-const ECHO_BLOCKS: usize = 50;
+/// Atraso do retorno no motor de teste, em blocos de 10 ms: meio segundo pra falar e depois
+/// ouvir. Na call o retorno não leva atraso extra.
+pub const TEST_MONITOR_BLOCKS: usize = 50;
+/// Folga do retorno além do atraso. O relógio do mic e o da saída não batem: o que passar
+/// disto é atraso que só cresceria, e o mais antigo cai.
+const MONITOR_SLACK: usize = 5 * FRAME;
 
 /// A fila fica fora do `rtrb` porque só a sala e a thread de áudio tocam nela, nunca
 /// o callback, e descartar o mais antigo exige o lado do produtor mexer na ponta do
@@ -76,6 +80,8 @@ pub struct Mixer {
     /// Sons da soundboard tocando: PCM, posição e ganho. Fora dos `effects`, pro "Parar"
     /// da soundboard não cortar os sons de interface.
     sounds: Vec<(Arc<[i16]>, usize, f32)>,
+    /// "Ouvir minha voz": fora das faixas, pro modo foco e a referência do eco não pegarem.
+    pub monitor: Option<Monitor>,
 }
 
 /// Soma um som de interface a partir de `pos`, até o fim do bloco ou do som.
@@ -100,6 +106,7 @@ impl Mixer {
             effects: Vec::new(),
             cue: None,
             sounds: Vec::new(),
+            monitor: None,
         }
     }
 
@@ -197,7 +204,10 @@ impl Mixer {
     }
 
     /// Surdo ainda consome as filas: ao sair, toca o agora, não o que ficou parado.
-    pub fn mix(&mut self, out: &mut [f32; FRAME]) {
+    ///
+    /// Devolve a referência do eco: o bloco sem o retorno do mic. Com ele, o APM tomaria a
+    /// voz da pessoa por eco da saída e abafaria o que vai pra sala.
+    pub fn mix(&mut self, out: &mut [f32; FRAME]) -> [i16; FRAME] {
         // O mixer é o único outro dono da fila: contagem 1 quer dizer `VoiceSink` solto.
         self.tracks.retain(|_, t| Arc::strong_count(&t.queue) > 1);
         out.fill(0.0);
@@ -228,35 +238,52 @@ impl Mixer {
             add_effect(out, pcm, pos);
         }
         self.cue = self.cue.filter(|(pcm, pos)| *pos * 2 < pcm.len());
-        for o in out {
+        for o in out.iter_mut() {
             *o = o.clamp(-1.0, 1.0);
         }
+        let reference = out.map(|s| (s * 32767.0) as i16);
+        if let Some(monitor) = &mut self.monitor {
+            // Segue o volume geral, como as vozes; surdo consome calado.
+            let gain = if self.deafened {
+                0.0
+            } else {
+                gain(self.master)
+            };
+            monitor.add(out, gain);
+        }
+        reference
     }
 }
 
-/// Retorno do mic na aba Voz: o som já tratado volta na saída [`ECHO_BLOCKS`] depois, como
-/// uma faixa de voz. Soltar tira a faixa do mixer.
-pub struct Echo {
-    delay: VecDeque<Vec<i16>>,
-    queue: Arc<VoiceQueue>,
+/// Retorno do mic: o bloco que vai pra sala volta na saída depois de `delay` amostras.
+pub struct Monitor {
+    samples: VecDeque<i16>,
+    delay: usize,
 }
 
-impl Echo {
-    pub fn new(mixer: &mut Mixer) -> Self {
-        let queue = Arc::new(VoiceQueue::default());
-        mixer.add("retorno".into(), "retorno do mic".into(), queue.clone());
-        Echo {
-            delay: VecDeque::new(),
-            queue,
+impl Monitor {
+    /// `blocks` de 10 ms de atraso além do que o motor já tem.
+    pub fn new(blocks: usize) -> Self {
+        Monitor {
+            samples: VecDeque::new(),
+            delay: blocks * FRAME,
         }
     }
 
     pub fn push(&mut self, block: &[i16]) {
-        self.delay.push_back(block.to_vec());
-        if self.delay.len() > ECHO_BLOCKS
-            && let Some(old) = self.delay.pop_front()
-        {
-            self.queue.push(&old);
+        self.samples.extend(block);
+        let excess = self
+            .samples
+            .len()
+            .saturating_sub(self.delay + MONITOR_SLACK);
+        self.samples.drain(..excess);
+    }
+
+    /// Soma o que já passou do atraso; o que falta do bloco fica em silêncio.
+    fn add(&mut self, out: &mut [f32; FRAME], gain: f32) {
+        let ready = self.samples.len().saturating_sub(self.delay).min(FRAME);
+        for (o, s) in out.iter_mut().zip(self.samples.drain(..ready)) {
+            *o = (*o + s as f32 / 32768.0 * gain).clamp(-1.0, 1.0);
         }
     }
 }
@@ -464,22 +491,25 @@ mod tests {
     }
 
     #[test]
-    fn retorno_do_mic_sai_meio_segundo_depois() {
-        let mut m = mixer(71);
-        let mut echo = Echo::new(&mut m);
-        for i in 0..ECHO_BLOCKS {
-            echo.push(&[1000 + i as i16; FRAME]);
+    fn retorno_do_mic_sai_depois_do_atraso_no_volume_geral() {
+        let mut m = mixer(50);
+        m.monitor = Some(Monitor::new(TEST_MONITOR_BLOCKS));
+        fn retorno(m: &mut Mixer) -> &mut Monitor {
+            m.monitor.as_mut().unwrap()
+        }
+        for i in 0..TEST_MONITOR_BLOCKS {
+            retorno(&mut m).push(&[1000 + i as i16; FRAME]);
             assert_eq!(mix(&mut m), [0.0; FRAME], "bloco {i} ainda no atraso");
         }
-        echo.push(&[0; FRAME]);
+        retorno(&mut m).push(&[0; FRAME]);
         let out = mix(&mut m);
-        assert!(
-            close(out[0], 1000.0 / 32768.0 * gain(71) * gain(71)),
-            "sai o primeiro"
-        );
-        drop(echo);
-        mix(&mut m);
-        assert!(m.tracks.is_empty());
+        assert!(close(out[0], 1000.0 / 32768.0 * gain(50)), "sai o primeiro");
+        // Saída parada: o atraso não passa da folga.
+        for _ in 0..100 {
+            retorno(&mut m).push(&[0; FRAME]);
+        }
+        let fila = retorno(&mut m).samples.len();
+        assert_eq!(fila, TEST_MONITOR_BLOCKS * FRAME + MONITOR_SLACK);
     }
 
     #[test]

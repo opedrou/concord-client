@@ -13,7 +13,7 @@ use super::{
     AudioPrefs, FRAME, Meter, MicGain, NoiseLevel, Sensitivity, VoiceFx,
     device::{self, Opened, Seen},
     mic::MicChain,
-    mixer::{Echo, Mixer, VoiceQueue},
+    mixer::{Mixer, Monitor, VoiceQueue},
 };
 
 const TICK: Duration = Duration::from_millis(2);
@@ -46,8 +46,8 @@ pub enum Command {
     /// Som da soundboard e o ganho: ver [`Mixer::sound`].
     Sound(Arc<[i16]>, f32),
     StopSounds,
-    /// Retorno do mic na saída, no motor de teste.
-    Monitor(bool),
+    /// Retorno do mic na saída, com o atraso extra em blocos de 10 ms; `None` desliga.
+    Monitor(Option<usize>),
     Voice {
         key: String,
         name: String,
@@ -219,7 +219,6 @@ pub fn run(
     let mut output = Side::new(prefs.output);
     let mut mix = [0f32; FRAME];
     let mut pcm = [0i16; FRAME];
-    let mut echo: Option<Echo> = None;
     // Motor solto com som de saída tocando: só a saída segue, até o som acabar ou o prazo.
     let mut closing: Option<Instant> = None;
     let (seen_tx, seen) = mpsc::channel();
@@ -322,14 +321,13 @@ pub fn run(
                 Command::Cue(pcm) => mixer.cue(pcm),
                 Command::Sound(pcm, gain) => mixer.sound(pcm, gain),
                 Command::StopSounds => mixer.stop_sounds(),
-                Command::Monitor(on) => {
-                    if echo.is_some() != on {
-                        log!(
-                            "áudio: retorno do mic {}",
-                            if on { "ligado" } else { "desligado" }
-                        );
+                Command::Monitor(blocks) => {
+                    match blocks {
+                        Some(b) => log!("áudio: retorno do mic ligado, {} ms a mais", b * 10),
+                        None if mixer.monitor.is_some() => log!("áudio: retorno do mic desligado"),
+                        None => {}
                     }
-                    echo = on.then(|| Echo::new(&mut mixer));
+                    mixer.monitor = blocks.map(Monitor::new);
                 }
                 Command::Voice { key, name, queue } => mixer.add(key, name, queue),
             }
@@ -367,12 +365,11 @@ pub fn run(
         // Reverse antes do forward: o APM precisa ver o som antes do eco dele.
         if let Some(stream) = &mut output.stream {
             while stream.ring.slots() >= FRAME {
-                mixer.mix(&mut mix);
-                for (p, s) in pcm.iter_mut().zip(mix) {
-                    *p = (s * 32767.0) as i16;
+                let mut reference = mixer.mix(&mut mix);
+                for s in mix {
                     let _ = stream.ring.push(s);
                 }
-                chain.reverse(&mut pcm);
+                chain.reverse(&mut reference);
             }
         }
         if let Some(stream) = &mut input.stream {
@@ -380,16 +377,27 @@ pub fn run(
                 for p in &mut pcm {
                     *p = (stream.ring.pop().unwrap_or(0.0) * 32767.0) as i16;
                 }
-                if let Some(block) = chain.process(&mut pcm) {
-                    if let Some(echo) = &mut echo {
-                        echo.push(&block);
-                    }
-                    // Sala parada perde bloco em vez de acumular atraso.
-                    let _ = frames.try_send(block);
-                }
+                capture(&mut chain, &mut mixer, &mut pcm, &frames);
             }
         }
         busy = busy.max(started.elapsed());
+    }
+}
+
+/// Bloco do mic tratado: vai pra sala e, com o retorno ligado, volta igual na saída local.
+/// Mudo não entrega bloco, então o retorno também cala.
+fn capture(
+    chain: &mut MicChain,
+    mixer: &mut Mixer,
+    pcm: &mut [i16; FRAME],
+    room: &Sender<Vec<i16>>,
+) {
+    if let Some(block) = chain.process(pcm) {
+        if let Some(monitor) = &mut mixer.monitor {
+            monitor.push(&block);
+        }
+        // Sala parada perde bloco em vez de acumular atraso.
+        let _ = room.try_send(block);
     }
 }
 
@@ -534,6 +542,78 @@ mod tests {
             troca.keep_open(t1, |_| false, |_| Ok("bluez".to_string())),
             None,
             "troca pelo follow não é queda"
+        );
+    }
+
+    /// "Ouvir minha voz" na call: o bloco que vai pra sala toca no fone no bloco seguinte, mudo
+    /// e surdo calam, e o retorno fica fora da referência do eco, onde o APM tomaria a voz da
+    /// própria pessoa por eco e abafaria o que vai pra sala.
+    #[test]
+    fn retorno_toca_o_que_vai_pra_sala_e_fica_fora_da_referencia() {
+        use super::super::{RATE, gain};
+        let mut chain = MicChain::new(
+            NoiseLevel::Rnnoise,
+            Sensitivity::Manual(-80.0),
+            MicGain::Auto,
+            Meter::new(),
+        );
+        chain.muted = false;
+        let mut mixer = Mixer::new(71, Default::default());
+        mixer.monitor = Some(Monitor::new(0));
+        // Alguém falando na call: a voz dela é o eco possível.
+        let ana = Arc::new(VoiceQueue::default());
+        mixer.add("a".into(), "ana".into(), ana.clone());
+        let ana_out = 2000.0 / 32768.0 * (gain(71) * gain(71));
+        let so_ana = [(ana_out * 32767.0) as i16; FRAME];
+        let (room, mut sala) = tokio::sync::mpsc::channel(4);
+        let tom = |t: usize| -> [i16; FRAME] {
+            std::array::from_fn(|i| {
+                let x = (t * FRAME + i) as f32 / RATE as f32;
+                ((x * 220.0 * std::f32::consts::TAU).sin() * 6000.0) as i16
+            })
+        };
+        let mut out = [0f32; FRAME];
+        let mut rodada = |t: usize, chain: &mut MicChain, mixer: &mut Mixer| {
+            capture(chain, mixer, &mut tom(t), &room);
+            ana.push(&[2000; FRAME]);
+            let reference = mixer.mix(&mut out);
+            (sala.try_recv().ok(), reference, out)
+        };
+
+        let mut ouvido = 0.0f32;
+        for t in 0..100 {
+            let (sent, reference, out) = rodada(t, &mut chain, &mut mixer);
+            let sent = sent.expect("bloco pra sala");
+            assert_eq!(
+                reference, so_ana,
+                "bloco {t}: o retorno entrou na referência"
+            );
+            for (o, s) in out.iter().zip(&sent) {
+                // A saída corta em 1, como o mixer.
+                let esperado = (ana_out + *s as f32 / 32768.0 * gain(71)).clamp(-1.0, 1.0);
+                assert!((o - esperado).abs() < 1e-6, "bloco {t}: {o} {esperado}");
+                ouvido = ouvido.max((o - ana_out).abs());
+            }
+        }
+        assert!(ouvido > 0.1, "o tom passou do gate e tocou: {ouvido}");
+
+        chain.muted = true;
+        let (sent, reference, out) = rodada(100, &mut chain, &mut mixer);
+        assert_eq!((sent, reference), (None, so_ana), "mudo não manda nada");
+        assert_eq!(out, [ana_out; FRAME], "mudo não toca");
+
+        chain.muted = false;
+        mixer.deafened = true;
+        let (sent, _, out) = rodada(101, &mut chain, &mut mixer);
+        assert!(sent.is_some(), "surdo segue falando");
+        assert_eq!(out, [0.0; FRAME], "surdo não toca");
+        mixer.deafened = false;
+        let (sent, _, out) = rodada(102, &mut chain, &mut mixer);
+        let primeiro =
+            (ana_out + sent.expect("bloco")[0] as f32 / 32768.0 * gain(71)).clamp(-1.0, 1.0);
+        assert!(
+            (out[0] - primeiro).abs() < 1e-6,
+            "volta no agora, sem o bloco do surdo"
         );
     }
 

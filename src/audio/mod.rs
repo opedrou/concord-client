@@ -1,5 +1,6 @@
 //! Motor de áudio: mic -> APM -> RNNoise -> gate -> sala, e sala -> mixer -> saída,
-//! com o som final como referência do eco. Fixo em 48 kHz e blocos de 10 ms.
+//! com o som final, menos o retorno do mic, como referência do eco. Fixo em 48 kHz e
+//! blocos de 10 ms.
 #[cfg(test)]
 pub(crate) mod bancada;
 mod device;
@@ -406,11 +407,17 @@ impl Engine {
         self.send(Command::StopSounds);
     }
 
-    /// Retorno do mic na saída, já tratado, pra pessoa se ouvir. Só no motor de teste da
-    /// aba Voz, que não tem sala: abre o mic junto.
+    /// Retorno do mic no motor de teste da aba Voz, que não tem sala: abre o mic junto e
+    /// devolve meio segundo depois, pra falar e depois ouvir.
     pub fn set_monitor(&self, on: bool) {
         self.send(Command::Mute(!on));
-        self.send(Command::Monitor(on));
+        self.send(Command::Monitor(on.then_some(mixer::TEST_MONITOR_BLOCKS)));
+    }
+
+    /// Retorno na call: o bloco que vai pra sala, depois da cadeia toda, volta na saída sem
+    /// atraso extra. Não mexe no mudo: mudo não toca nada, como a sala não recebe nada.
+    pub fn set_call_monitor(&self, on: bool) {
+        self.send(Command::Monitor(on.then_some(0)));
     }
 
     /// Fila própria por faixa, identificada por `key`. Soltar o [`VoiceSink`] tira a

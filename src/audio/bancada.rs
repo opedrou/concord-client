@@ -1501,16 +1501,16 @@ fn bancada_retorno() {
     let (mic, fone) = toca();
     let links = Command::new("pw-link").arg("-l").output().expect("pw-link");
     let links = String::from_utf8_lossy(&links.stdout).into_owned();
-    let atraso = fone.0.expect("o retorno não chegou no fone") - mic.0.expect("mic");
+    let teste = fone.0.expect("o retorno não chegou no fone") - mic.0.expect("mic");
     let nivel = 20.0 * (fone.1 / mic.1).log10();
     println!(
-        "BANCADA retorno ligado: atraso {atraso:?}, mic pico {:.4}, fone pico {:.4} \
+        "BANCADA retorno ligado: atraso {teste:?}, mic pico {:.4}, fone pico {:.4} \
          ({nivel:+.2} dB)\n{links}",
         mic.1, fone.1
     );
     assert!(
-        (Duration::from_millis(450)..Duration::from_millis(800)).contains(&atraso),
-        "{atraso:?}"
+        (Duration::from_millis(450)..Duration::from_millis(800)).contains(&teste),
+        "{teste:?}"
     );
     assert!(nivel.abs() < 2.0, "{nivel:.2} dB");
 
@@ -1519,6 +1519,32 @@ fn bancada_retorno() {
     let (_, fone) = toca();
     println!("BANCADA retorno desligado de novo: fone pico {:.5}", fone.1);
     assert!(fone.1 < 0.001, "desligar tira o retorno");
+
+    // Na call: mic aberto pela call, e o que vai pra sala volta sem o meio segundo.
+    engine.set_mic_muted(false);
+    engine.set_call_monitor(true);
+    thread::sleep(Duration::from_millis(300));
+    let (mic, fone) = toca();
+    let atraso = fone.0.expect("o retorno da call não chegou no fone") - mic.0.expect("mic");
+    let nivel = 20.0 * (fone.1 / mic.1).log10();
+    println!(
+        "BANCADA retorno da call: atraso {atraso:?}, mic pico {:.4}, fone pico {:.4} \
+         ({nivel:+.2} dB)",
+        mic.1, fone.1
+    );
+    // O motor sozinho já leva ~125 ms aqui; o da call não soma os 500 do teste.
+    let ganho = teste - atraso;
+    assert!(
+        (Duration::from_millis(450)..Duration::from_millis(550)).contains(&ganho),
+        "{ganho:?} mais cedo que o do teste"
+    );
+    assert!(nivel.abs() < 2.0, "{nivel:.2} dB");
+    engine.set_call_monitor(false);
+    thread::sleep(Duration::from_millis(300));
+    let (_, fone) = toca();
+    println!("BANCADA retorno da call desligado: fone pico {:.5}", fone.1);
+    assert!(fone.1 < 0.001, "desligar tira o retorno da call");
+    engine.set_mic_muted(true);
 
     // Surdo: o som de entrada some, a confirmação toca inteira.
     let esperada: f64 = Effect::Off
