@@ -1,22 +1,24 @@
 //! Soundboard: na call, o painel sobre o palco com os sons do servidor e o "Parar" pra todos, e
-//! o aviso de quem tocou; nas configurações, subir e apagar sons. Renomear e cortar ficam no
-//! site.
+//! o aviso de quem tocou; nas configurações, subir, ouvir só pra si, renomear, cortar e apagar.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, button, column, container, row, scrollable, space, text};
+use iced::widget::{
+    Column, Row, button, column, container, operation, row, scrollable, slider, space, text,
+    text_input,
+};
 use iced::{Alignment, Element, Length, Task};
 
 use super::sidebar::{CLOSE, icon, tipped};
 use super::stage::floating;
 use super::theme::{self, BORDER, DANGER, FG, FG2, IDLE};
 use super::voice::ActiveCall;
-use super::{Main, Msg as App};
+use super::{Main, Msg as App, Probe};
 use crate::api::{Client, Error, Sound, User};
-use crate::audio;
+use crate::audio::{self, Engine};
 use crate::config::Config;
 use crate::soundboard::{self, Cooldown};
 
@@ -32,6 +34,14 @@ const ROW: f32 = 49.0;
 const FORMATS: crate::chat::Filter = ("Áudio", &["*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a"]);
 /// Mesmo teto do upload de som no servidor.
 const MAX_BYTES: u64 = 1024 * 1024;
+/// Limite do nome do botão, o mesmo do servidor.
+const MAX_NAME: usize = 40;
+/// Menor pedaço que o corte deixa: menos que isso vira clique, não som.
+const MIN_CUT: f32 = 0.05;
+/// Barras da forma de onda e a altura dela.
+const BARS: usize = 96;
+const WAVE_H: f32 = 64.0;
+const NAME_ID: &str = "som-nome";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -70,18 +80,109 @@ pub enum Lib {
     Cancel,
     Confirm(i64),
     Deleted(Result<(), Error>),
+    /// "Ouvir": baixa o som, com o corte salvo, e toca só aqui.
+    Preview(Sound),
+    Previewed(Result<Arc<[i16]>, String>),
+    /// "Parar" a prévia.
+    StopPreview,
+    /// "Renomear": troca o nome por um campo de texto.
+    Rename(i64),
+    RenameInput(String),
+    RenameSave,
+    RenameCancel,
+    Renamed(Result<Sound, Error>),
+    /// "Cortar": abre o editor e baixa o som inteiro.
+    Trim(Sound),
+    TrimLoaded(i64, Result<Arc<[i16]>, String>),
+    TrimStart(f32),
+    TrimEnd(f32),
+    /// "Som inteiro": tira o corte da tela.
+    TrimWhole,
+    /// "Ouvir corte": o que está na tela, só aqui.
+    TrimPreview,
+    TrimSave,
+    TrimClose,
+    Trimmed(Result<Sound, Error>),
+}
+
+/// Editor de corte aberto: o som inteiro decodificado, a forma de onda e as duas pontas.
+#[derive(Debug)]
+pub(super) struct Trim {
+    pub(super) sound: Sound,
+    /// `None` enquanto baixa; o erro, se o arquivo não abriu.
+    pub(super) pcm: Option<Result<Arc<[i16]>, String>>,
+    pub(super) peaks: Vec<f32>,
+    /// Segundos do arquivo inteiro.
+    pub(super) length: f32,
+    pub(super) start: f32,
+    pub(super) end: f32,
+    pub(super) saving: bool,
+}
+
+impl Trim {
+    fn set_start(&mut self, v: f32) {
+        self.start = v.clamp(0.0, (self.end - MIN_CUT).max(0.0));
+    }
+
+    fn set_end(&mut self, v: f32) {
+        self.end = v.clamp((self.start + MIN_CUT).min(self.length), self.length);
+    }
+}
+
+/// Altura de cada barra, de 0 a 1: o maior pico do trecho, na escala do som mais alto, pra
+/// um som baixo também aparecer.
+fn peaks(pcm: &[i16], bars: usize) -> Vec<f32> {
+    let top = |chunk: &[i16]| chunk.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32;
+    let raw: Vec<f32> = (0..bars)
+        .map(|i| top(&pcm[pcm.len() * i / bars..pcm.len() * (i + 1) / bars]))
+        .collect();
+    let max = raw.iter().copied().fold(0.0, f32::max);
+    raw.iter()
+        .map(|p| if max > 0.0 { p / max } else { 0.0 })
+        .collect()
+}
+
+/// O que o PATCH leva: fim colado no fim do arquivo vira `None` (toca até o fim), como o site.
+fn cut(start: f32, end: f32, length: f32) -> (f64, Option<f64>) {
+    let end = (end < length - 0.01).then(|| round(end));
+    (round(start), end)
+}
+
+fn round(v: f32) -> f64 {
+    (f64::from(v) * 1000.0).round() / 1000.0
+}
+
+/// O pedaço de `pcm` entre os dois tempos, em segundos.
+fn slice(pcm: &[i16], start: f32, end: f32) -> Arc<[i16]> {
+    let at = |t: f32| ((f64::from(t.max(0.0)) * f64::from(audio::RATE)) as usize).min(pcm.len());
+    let (a, b) = (at(start), at(end));
+    pcm[a..b.max(a)].into()
+}
+
+/// Mesma limpeza do servidor: uma linha, sem espaço sobrando, até 40 caracteres.
+fn clean_name(raw: &str) -> String {
+    let one = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().take(MAX_NAME).collect()
+}
+
+/// "0,25 s", com vírgula.
+fn secs(v: f32) -> String {
+    format!("{v:.2} s").replace('.', ",")
 }
 
 /// Lista, envio e o "Apagar" que pergunta, da aba Soundboard.
 #[derive(Debug, Default)]
 pub struct Library {
-    list: Option<Result<Vec<Sound>, String>>,
+    pub(super) list: Option<Result<Vec<Sound>, String>>,
     /// Escolhendo ou subindo um arquivo.
-    busy: bool,
+    pub(super) busy: bool,
     /// Último erro de subir ou apagar.
-    error: Option<String>,
+    pub(super) error: Option<String>,
     /// Som com o "Apagar" clicado uma vez.
-    confirm: Option<i64>,
+    pub(super) confirm: Option<i64>,
+    /// Som sendo renomeado e o texto do campo.
+    pub(super) rename: Option<(i64, String)>,
+    pub(super) trim: Option<Trim>,
 }
 
 #[derive(Debug, Default)]
@@ -136,6 +237,10 @@ pub fn library_action(msg: &Lib) -> Option<String> {
     match msg {
         Lib::Upload => Some("clicou em subir som".into()),
         Lib::Confirm(id) => Some(format!("apagou o som {id}")),
+        Lib::Preview(s) => Some(format!("ouviu o som {}", s.id)),
+        Lib::RenameSave => Some("renomeou um som".into()),
+        Lib::Trim(s) => Some(format!("abriu o corte do som {}", s.id)),
+        Lib::TrimSave => Some("salvou o corte de um som".into()),
         _ => None,
     }
 }
@@ -171,7 +276,7 @@ fn upload_error(e: Error) -> String {
     }
 }
 
-pub fn library(m: &mut Main, msg: Lib) -> Task<App> {
+pub fn library(m: &mut Main, config: &Config, msg: Lib) -> Task<App> {
     let client = m.client.clone();
     let lib = &mut m.library;
     let task = App::SoundLibrary;
@@ -217,7 +322,7 @@ pub fn library(m: &mut Main, msg: Lib) -> Task<App> {
         Lib::Uploaded(result) => {
             lib.busy = false;
             match result {
-                Ok(_) => library(m, Lib::Load),
+                Ok(_) => library(m, config, Lib::Load),
                 Err(e) => {
                     lib.error = Some(upload_error(e));
                     Task::none()
@@ -237,7 +342,7 @@ pub fn library(m: &mut Main, msg: Lib) -> Task<App> {
             Task::future(async move { task(Lib::Deleted(client.delete_sound(id).await)) })
         }
         // Já apagado por outra pessoa também sai da lista.
-        Lib::Deleted(Ok(()) | Err(Error::Server(404))) => library(m, Lib::Load),
+        Lib::Deleted(Ok(()) | Err(Error::Server(404))) => library(m, config, Lib::Load),
         Lib::Deleted(Err(e)) => {
             lib.error = Some(match e {
                 Error::Server(403) => "Só quem subiu o som ou um admin pode apagar.".into(),
@@ -245,6 +350,226 @@ pub fn library(m: &mut Main, msg: Lib) -> Task<App> {
             });
             Task::none()
         }
+        Lib::Preview(sound) => {
+            lib.error = None;
+            Task::future(async move { task(Lib::Previewed(fetch(&client, sound).await)) })
+        }
+        Lib::Previewed(Ok(pcm)) => {
+            listen(m, config, pcm);
+            Task::none()
+        }
+        Lib::Previewed(Err(e)) => {
+            log!("soundboard: prévia não tocou: {e}");
+            lib.error = Some("Não foi possível tocar o som.".into());
+            Task::none()
+        }
+        Lib::StopPreview => {
+            hush(m);
+            Task::none()
+        }
+        Lib::Rename(id) => {
+            let name = listed(lib, id).map(|s| s.name.clone()).unwrap_or_default();
+            (lib.rename, lib.error) = (Some((id, name)), None);
+            operation::focus(NAME_ID)
+        }
+        Lib::RenameInput(text) => {
+            if let Some((_, name)) = &mut lib.rename {
+                *name = text;
+            }
+            Task::none()
+        }
+        Lib::RenameCancel => {
+            lib.rename = None;
+            Task::none()
+        }
+        Lib::RenameSave => {
+            let Some((id, raw)) = lib.rename.clone() else {
+                return Task::none();
+            };
+            let name = clean_name(&raw);
+            // Vazio ou igual: nada a mandar. O servidor recusa nome vazio.
+            if name.is_empty() || listed(lib, id).is_none_or(|s| s.name == name) {
+                lib.rename = None;
+                return Task::none();
+            }
+            Task::future(async move {
+                task(Lib::Renamed(
+                    client.update_sound(id, Some(&name), None).await,
+                ))
+            })
+        }
+        Lib::Renamed(Ok(sound)) => {
+            lib.rename = None;
+            replace(lib, sound);
+            Task::none()
+        }
+        Lib::Renamed(Err(e)) => {
+            lib.error = Some(edit_error(e));
+            Task::none()
+        }
+        Lib::Trim(sound) => {
+            let (id, whole) = (
+                sound.id,
+                Sound {
+                    trim_start: 0.0,
+                    trim_end: None,
+                    ..sound.clone()
+                },
+            );
+            lib.error = None;
+            lib.trim = Some(Trim {
+                sound,
+                pcm: None,
+                peaks: Vec::new(),
+                length: 0.0,
+                start: 0.0,
+                end: 0.0,
+                saving: false,
+            });
+            hush(m);
+            Task::future(async move { task(Lib::TrimLoaded(id, fetch(&client, whole).await)) })
+        }
+        Lib::TrimLoaded(id, result) => {
+            let Some(t) = lib.trim.as_mut().filter(|t| t.sound.id == id) else {
+                return Task::none();
+            };
+            if let Ok(pcm) = &result {
+                t.length = pcm.len() as f32 / audio::RATE as f32;
+                t.peaks = peaks(pcm, BARS);
+                t.end = t.length;
+                // Corte salvo além do fim do arquivo encolhe pro que existe.
+                t.set_end(t.sound.trim_end.map_or(t.length, |e| e as f32));
+                t.set_start(t.sound.trim_start as f32);
+            }
+            t.pcm = Some(result);
+            Task::none()
+        }
+        Lib::TrimStart(v) => {
+            if let Some(t) = &mut lib.trim {
+                t.set_start(v);
+            }
+            Task::none()
+        }
+        Lib::TrimEnd(v) => {
+            if let Some(t) = &mut lib.trim {
+                t.set_end(v);
+            }
+            Task::none()
+        }
+        Lib::TrimWhole => {
+            if let Some(t) = &mut lib.trim {
+                (t.start, t.end) = (0.0, t.length);
+            }
+            Task::none()
+        }
+        Lib::TrimPreview => {
+            let heard = match &lib.trim {
+                Some(Trim {
+                    pcm: Some(Ok(pcm)),
+                    start,
+                    end,
+                    ..
+                }) => slice(pcm, *start, *end),
+                _ => return Task::none(),
+            };
+            hush(m);
+            listen(m, config, heard);
+            Task::none()
+        }
+        Lib::TrimSave => {
+            let Some(t) = lib.trim.as_mut().filter(|t| !t.saving && t.pcm.is_some()) else {
+                return Task::none();
+            };
+            t.saving = true;
+            let (id, (start, end)) = (t.sound.id, cut(t.start, t.end, t.length));
+            Task::future(async move {
+                task(Lib::Trimmed(
+                    client.update_sound(id, None, Some((start, end))).await,
+                ))
+            })
+        }
+        Lib::Trimmed(Ok(sound)) => {
+            lib.trim = None;
+            replace(lib, sound);
+            hush(m);
+            Task::none()
+        }
+        Lib::Trimmed(Err(e)) => {
+            if let Some(t) = &mut lib.trim {
+                t.saving = false;
+            }
+            lib.error = Some(edit_error(e));
+            Task::none()
+        }
+        Lib::TrimClose => {
+            lib.trim = None;
+            hush(m);
+            Task::none()
+        }
+    }
+}
+
+fn listed(lib: &Library, id: i64) -> Option<&Sound> {
+    lib.list
+        .as_ref()?
+        .as_ref()
+        .ok()?
+        .iter()
+        .find(|s| s.id == id)
+}
+
+/// Põe na lista o som que o servidor devolveu depois de renomear ou cortar.
+fn replace(lib: &mut Library, sound: Sound) {
+    if let Some(Ok(list)) = &mut lib.list
+        && let Some(old) = list.iter_mut().find(|s| s.id == sound.id)
+    {
+        *old = sound;
+    }
+}
+
+fn edit_error(e: Error) -> String {
+    match e {
+        Error::Server(403) => "Só quem subiu o som ou um admin pode editar.".into(),
+        Error::Server(404) => "O som não existe mais.".into(),
+        Error::Offline => "Sem conexão com o servidor. Tente de novo.".into(),
+        _ => "Não foi possível salvar. Tente de novo.".into(),
+    }
+}
+
+/// Motor aberto: o da call ou o de teste da aba Voz.
+fn engine(m: &Main) -> Option<&Engine> {
+    match (&m.call, &m.probe) {
+        (Some(call), _) => call.engine.as_ref(),
+        (None, Probe::On(engine, _)) => Some(engine),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Quantas amostras cada prévia tocou, no teste.
+    pub(super) static HEARD: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Toca só nesta máquina, com o ganho 1: pelo motor aberto, ou abrindo só a saída. Nada
+/// vai pela sala.
+fn listen(m: &Main, config: &Config, pcm: Arc<[i16]>) {
+    if cfg!(test) {
+        #[cfg(test)]
+        HEARD.with(|h| h.borrow_mut().push(pcm.len()));
+        return;
+    }
+    match engine(m) {
+        Some(engine) => engine.sound(pcm, 1.0),
+        None => audio::preview_once(pcm, config.output.as_deref()),
+    }
+}
+
+/// Para a prévia. Com o motor da call, corta também a soundboard que estiver tocando aqui.
+fn hush(m: &Main) {
+    audio::stop_preview();
+    if let Some(engine) = engine(m) {
+        engine.stop_sounds();
     }
 }
 
@@ -497,16 +822,10 @@ fn grid(list: &[Sound]) -> Element<'_, App> {
         .into()
 }
 
-/// Aba Soundboard das configurações: subir e apagar. Renomear e cortar ficam no site.
+/// Aba Soundboard das configurações: subir, ouvir só pra si, renomear, cortar e apagar.
 pub fn library_panel(m: &Main) -> Element<'_, App> {
     let lib = &m.library;
     let msg = App::SoundLibrary;
-    let small = |label, style: fn(&iced::Theme, button::Status) -> button::Style, l| {
-        button(text(label).size(13).font(theme::SEMIBOLD))
-            .padding([5, 12])
-            .style(style)
-            .on_press(msg(l))
-    };
     let upload = button(
         text(if lib.busy { "Subindo…" } else { "Subir som" })
             .size(14)
@@ -528,33 +847,12 @@ pub fn library_panel(m: &Main) -> Element<'_, App> {
         .align_y(Alignment::Center)
         .into(),
         Some(Ok(list)) if list.is_empty() => text("Nenhum som ainda.").size(14).color(FG2).into(),
-        Some(Ok(list)) => Column::with_children(list.iter().map(|s| {
-            let delete: Option<Element<'_, App>> = can_delete(&m.user, s).then(|| {
-                if lib.confirm == Some(s.id) {
-                    row![
-                        text("Apagar pra todo mundo?").size(13).color(FG2),
-                        small("Apagar", theme::danger, Lib::Confirm(s.id)),
-                        small("Cancelar", theme::ghost, Lib::Cancel),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .into()
-                } else {
-                    small("Apagar", theme::outline, Lib::Delete(s.id)).into()
-                }
-            });
-            row![text(&s.name).size(14).color(FG).width(Length::Fill)]
-                .push(delete)
-                .spacing(8)
-                .height(34)
-                .align_y(Alignment::Center)
-                .into()
-        }))
-        .spacing(4)
-        .into(),
+        Some(Ok(list)) => Column::with_children(list.iter().map(|s| sound_row(m, s)))
+            .spacing(4)
+            .into(),
     };
     let hint = "Os sons tocam pra todo mundo na call, pelo botão da barra. Aceita mp3, ogg, wav, \
-        flac ou m4a, até 1 MB. Renomear e cortar ficam no site.";
+        flac ou m4a, até 1 MB. \"Ouvir\" toca só pra você. Renomear e cortar valem pro grupo todo.";
     column![
         text("Soundboard").size(20).font(theme::DISPLAY),
         text(hint).size(13).color(FG2),
@@ -566,6 +864,144 @@ pub fn library_panel(m: &Main) -> Element<'_, App> {
     ]
     .spacing(16)
     .into()
+}
+
+fn small<'a>(
+    label: &'static str,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+    l: Lib,
+) -> Element<'a, App> {
+    button(text(label).size(13).font(theme::SEMIBOLD))
+        .padding([5, 12])
+        .style(style)
+        .on_press(App::SoundLibrary(l))
+        .into()
+}
+
+/// Uma linha da lista, e embaixo dela o editor de corte se for o som aberto.
+fn sound_row<'a>(m: &'a Main, s: &'a Sound) -> Element<'a, App> {
+    let lib = &m.library;
+    let msg = App::SoundLibrary;
+    let mut line = Row::new().spacing(8).height(34).align_y(Alignment::Center);
+    match &lib.rename {
+        Some((id, name)) if *id == s.id => {
+            let field = text_input("Nome do som", name)
+                .id(NAME_ID)
+                .size(14)
+                .padding([5, 10])
+                .style(theme::field)
+                .on_input(move |t| msg(Lib::RenameInput(t)))
+                .on_submit(msg(Lib::RenameSave));
+            line = line
+                .push(field)
+                .push(small("Salvar", theme::primary, Lib::RenameSave))
+                .push(small("Cancelar", theme::ghost, Lib::RenameCancel));
+        }
+        _ => {
+            line = line
+                .push(text(&s.name).size(14).color(FG).width(Length::Fill))
+                .push(small("Ouvir", theme::outline, Lib::Preview(s.clone())))
+                .push(small("Parar", theme::ghost, Lib::StopPreview));
+            if can_delete(&m.user, s) {
+                line = line
+                    .push(small("Renomear", theme::outline, Lib::Rename(s.id)))
+                    .push(small("Cortar", theme::outline, Lib::Trim(s.clone())));
+                line = if lib.confirm == Some(s.id) {
+                    line.push(text("Apagar pra todo mundo?").size(13).color(FG2))
+                        .push(small("Apagar", theme::danger, Lib::Confirm(s.id)))
+                        .push(small("Cancelar", theme::ghost, Lib::Cancel))
+                } else {
+                    line.push(small("Apagar", theme::outline, Lib::Delete(s.id)))
+                };
+            }
+        }
+    }
+    match lib.trim.as_ref().filter(|t| t.sound.id == s.id) {
+        Some(t) => column![line, trimmer(t)].spacing(6).into(),
+        None => line.into(),
+    }
+}
+
+/// Forma de onda em barras (as de dentro do corte acesas), as duas pontas em sliders e a
+/// prévia do que está na tela.
+fn trimmer(t: &Trim) -> Element<'_, App> {
+    let msg = App::SoundLibrary;
+    let head = row![
+        text(format!("Cortar \u{201c}{}\u{201d}", t.sound.name))
+            .size(13.5)
+            .font(theme::SEMIBOLD)
+            .width(Length::Fill),
+        text(format!(
+            "{} \u{2192} {} ({})",
+            secs(t.start),
+            secs(t.end),
+            secs((t.end - t.start).max(0.0))
+        ))
+        .size(13)
+        .color(FG2),
+    ];
+    let body: Element<'_, App> = match &t.pcm {
+        None => text("Carregando áudio…").size(13).color(FG2).into(),
+        Some(Err(_)) => text("Não deu pra ler o áudio deste som.")
+            .size(13)
+            .color(DANGER)
+            .into(),
+        Some(Ok(_)) => {
+            let bars = t.peaks.iter().enumerate().map(|(i, p)| {
+                let at = (i as f32 + 0.5) / BARS as f32 * t.length;
+                let color = if (t.start..=t.end).contains(&at) {
+                    theme::ACCENT2
+                } else {
+                    theme::SURFACE
+                };
+                container(space())
+                    .width(Length::Fill)
+                    .height((p * WAVE_H).max(2.0))
+                    .style(theme::fill(color))
+                    .into()
+            });
+            let wave = Row::with_children(bars)
+                .spacing(1)
+                .height(WAVE_H)
+                .align_y(Alignment::Center);
+            let end = t.length;
+            let ends = column![
+                row![
+                    text("Início").size(13).color(FG2).width(44),
+                    slider(0.0..=end, t.start, move |v| msg(Lib::TrimStart(v))).step(0.01f32),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    text("Fim").size(13).color(FG2).width(44),
+                    slider(0.0..=end, t.end, move |v| msg(Lib::TrimEnd(v))).step(0.01f32),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6);
+            let save = if t.saving { "Salvando…" } else { "Salvar" };
+            let actions = row![
+                small("Ouvir corte", theme::outline, Lib::TrimPreview),
+                small("Parar", theme::ghost, Lib::StopPreview),
+                small("Som inteiro", theme::outline, Lib::TrimWhole),
+                space().width(Length::Fill),
+                button(text(save).size(13).font(theme::SEMIBOLD))
+                    .padding([5, 12])
+                    .style(theme::primary)
+                    .on_press_maybe((!t.saving).then(|| msg(Lib::TrimSave))),
+                small("Fechar", theme::ghost, Lib::TrimClose),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            column![wave, ends, actions].spacing(10).into()
+        }
+    };
+    container(column![head, body].spacing(10))
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::card)
+        .into()
 }
 
 #[cfg(test)]
@@ -653,5 +1089,61 @@ mod tests {
             ..s.clone()
         };
         assert_ne!(key(&s), key(&cortado));
+    }
+
+    #[test]
+    fn forma_de_onda_na_escala_do_pico_e_corte_no_fim_vira_nulo() {
+        let pcm: Vec<i16> = [0, 0, 1000, -2000, 500, 500, 0, 0].into();
+        let p = peaks(&pcm, 4);
+        assert_eq!(p, [0.0, 1.0, 0.25, 0.0]);
+        assert_eq!(peaks(&[0; 8], 4), [0.0; 4], "silêncio não divide por zero");
+        assert_eq!(peaks(&[], 3), [0.0; 3], "som vazio");
+        assert_eq!(cut(0.25, 1.0, 1.0), (0.25, None), "fim colado no fim");
+        assert_eq!(cut(0.0, 0.5004, 1.0), (0.0, Some(0.5)));
+        assert_eq!(secs(1.256), "1,26 s");
+    }
+
+    #[test]
+    fn pontas_do_corte_nao_se_cruzam_nem_saem_do_arquivo() {
+        let mut t = Trim {
+            sound: Sound {
+                id: 1,
+                name: "a".into(),
+                url: "/api/sounds/1?v=a.mp3".into(),
+                trim_start: 0.0,
+                trim_end: None,
+                uploaded_by: None,
+            },
+            pcm: None,
+            peaks: Vec::new(),
+            length: 2.0,
+            start: 0.0,
+            end: 2.0,
+            saving: false,
+        };
+        t.set_start(5.0);
+        assert!((t.start - (2.0 - MIN_CUT)).abs() < 1e-6, "{}", t.start);
+        t.set_start(-1.0);
+        assert_eq!(t.start, 0.0);
+        t.set_end(0.0);
+        assert!((t.end - MIN_CUT).abs() < 1e-6, "{}", t.end);
+        t.set_end(9.0);
+        assert_eq!(t.end, 2.0);
+    }
+
+    #[test]
+    fn corta_o_pcm_em_segundos_e_nome_sai_limpo() {
+        let rampa: Vec<i16> = (0..96_000).map(|i| (i % 30_000) as i16).collect();
+        let c = slice(&rampa, 0.5, 1.0);
+        assert_eq!(c.len(), 24_000);
+        assert_eq!(c[0], 24_000);
+        assert!(
+            slice(&rampa, 1.5, 1.0).is_empty(),
+            "ao contrário vira vazio"
+        );
+        assert_eq!(slice(&rampa, 1.5, 9.0).len(), 24_000, "passou do fim");
+        assert_eq!(clean_name("  Buzina \n  alta  "), "Buzina alta");
+        assert_eq!(clean_name("   "), "");
+        assert_eq!(clean_name(&"a".repeat(60)).chars().count(), 40);
     }
 }

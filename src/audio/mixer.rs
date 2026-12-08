@@ -124,6 +124,11 @@ impl Mixer {
         self.cue = Some((pcm, 0));
     }
 
+    /// Tem som da soundboard tocando. Fora do [`Mixer::playing`]: sair da call não espera ele.
+    pub fn sounding(&self) -> bool {
+        !self.sounds.is_empty()
+    }
+
     pub fn playing(&self) -> bool {
         !self.effects.is_empty() || self.cue.is_some()
     }

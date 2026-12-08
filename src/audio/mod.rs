@@ -203,13 +203,46 @@ pub fn play_once(effect: Effect, output: Option<&str>) {
     let output = output.map(String::from);
     let spawned = thread::Builder::new()
         .name("concord-som".into())
-        .spawn(move || once(effect.pcm(), output.as_deref()));
+        .spawn(move || {
+            let pcm = effect.pcm();
+            once(pcm.len(), move |m| m.play(pcm), output.as_deref(), None)
+        });
     if let Err(e) = spawned {
         log!("áudio: som avulso sem thread: {e}");
     }
 }
 
-fn once(pcm: &'static [u8], output: Option<&str>) {
+/// Número da prévia atual: [`stop_preview`] soma um e a prévia que está tocando para.
+static PREVIEW: AtomicU32 = AtomicU32::new(0);
+
+/// Prévia de um som da soundboard fora da call, só nesta máquina: como o [`play_once`], com
+/// o PCM mono em 48 kHz que veio da biblioteca. Uma prévia nova corta a anterior.
+pub fn preview_once(pcm: Arc<[i16]>, output: Option<&str>) {
+    let output = output.map(String::from);
+    let n = PREVIEW.fetch_add(1, Ordering::SeqCst) + 1;
+    let spawned = thread::Builder::new()
+        .name("concord-previa".into())
+        .spawn(move || {
+            let bytes = pcm.len() * 2;
+            once(
+                bytes,
+                move |m| m.sound(pcm, 1.0),
+                output.as_deref(),
+                Some(n),
+            );
+        });
+    if let Err(e) = spawned {
+        log!("áudio: prévia sem thread: {e}");
+    }
+}
+
+/// Corta a prévia de [`preview_once`].
+pub fn stop_preview() {
+    PREVIEW.fetch_add(1, Ordering::SeqCst);
+}
+
+/// `length` é o tamanho do PCM em bytes. `preview` é o número da prévia: mudou, para.
+fn once(length: usize, start: impl FnOnce(&mut Mixer), output: Option<&str>, preview: Option<u32>) {
     // O `open_output` já cai no padrão quando o salvo sumiu; isto cobre o salvo que existe
     // e não abre.
     let opened = device::open_output(output).or_else(|e| match output {
@@ -223,18 +256,20 @@ fn once(pcm: &'static [u8], output: Option<&str>) {
             return;
         }
     };
-    let length = Duration::from_secs_f64(pcm.len() as f64 / 2.0 / RATE as f64);
+    let length = Duration::from_secs_f64(length as f64 / 2.0 / RATE as f64);
     let deadline = Instant::now() + length + ONCE_SLACK;
     let mut mixer = Mixer::new(0, HashMap::new());
-    mixer.play(pcm);
+    start(&mut mixer);
     let mut mix = [0f32; FRAME];
     let capacity = out.ring.buffer().capacity();
     // Toca e espera o anel esvaziar: soltar o stream antes corta o fim.
-    while (mixer.playing() || out.ring.slots() < capacity)
+    let cut = || preview.is_some_and(|n| PREVIEW.load(Ordering::SeqCst) != n);
+    while (mixer.playing() || mixer.sounding() || out.ring.slots() < capacity)
         && Instant::now() < deadline
         && !out.is_lost()
+        && !cut()
     {
-        while mixer.playing() && out.ring.slots() >= FRAME {
+        while (mixer.playing() || mixer.sounding()) && out.ring.slots() >= FRAME {
             mixer.mix(&mut mix);
             for s in mix {
                 let _ = out.ring.push(s);

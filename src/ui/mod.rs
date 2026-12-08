@@ -995,7 +995,7 @@ impl App {
             Msg::CallEvent(id, event) => self.call_event(id, event),
             Msg::Soundboard(msg) => self.soundboard(msg),
             Msg::SoundLibrary(msg) => match &mut self.screen {
-                Screen::Main(m) => board::library(m, msg),
+                Screen::Main(m) => board::library(m, &self.config, msg),
                 _ => Task::none(),
             },
             Msg::Frame(now) => {
@@ -1318,7 +1318,7 @@ impl App {
                 if tab == Tab::Soundboard {
                     self.stop_probe();
                     return match &mut self.screen {
-                        Screen::Main(m) => board::library(m, board::Lib::Load),
+                        Screen::Main(m) => board::library(m, &self.config, board::Lib::Load),
                         _ => Task::none(),
                     };
                 }
@@ -4011,6 +4011,156 @@ mod tests {
         assert_eq!(t.units(), 1, "cancelar o seletor libera");
     }
 
+    fn lib_msg(a: &mut App, m: board::Lib) -> usize {
+        a.update(Msg::SoundLibrary(m)).units()
+    }
+
+    fn lista_da_aba(a: &App) -> Vec<(i64, String, f64, Option<f64>)> {
+        let Screen::Main(m) = &a.screen else {
+            panic!("fora da tela principal")
+        };
+        match &m.library.list {
+            Some(Ok(l)) => l
+                .iter()
+                .map(|s| (s.id, s.name.clone(), s.trim_start, s.trim_end))
+                .collect(),
+            _ => panic!("sem lista"),
+        }
+    }
+
+    #[test]
+    fn soundboard_renomear_nas_configuracoes() {
+        let mut a = main_app();
+        let _ = a.update(Msg::OpenSettings(Tab::Soundboard));
+        let _ = lib_msg(&mut a, board::Lib::Loaded(Ok(vec![som(1, "buzina")])));
+        let _ = lib_msg(&mut a, board::Lib::Rename(1));
+        let nome = |a: &mut App| main_of(a).library.rename.clone();
+        assert_eq!(
+            nome(&mut a),
+            Some((1, "buzina".into())),
+            "campo com o nome atual"
+        );
+        // Igual ao que já era: fecha sem mandar nada.
+        assert_eq!(lib_msg(&mut a, board::Lib::RenameSave), 0);
+        assert_eq!(nome(&mut a), None);
+        // Só espaço: o servidor recusa nome vazio, então nem vai.
+        let _ = lib_msg(&mut a, board::Lib::Rename(1));
+        let _ = lib_msg(&mut a, board::Lib::RenameInput("   ".into()));
+        assert_eq!(lib_msg(&mut a, board::Lib::RenameSave), 0);
+        assert_eq!(nome(&mut a), None);
+        let _ = lib_msg(&mut a, board::Lib::Rename(1));
+        let _ = lib_msg(&mut a, board::Lib::RenameInput("  Buzina   alta ".into()));
+        assert_eq!(lib_msg(&mut a, board::Lib::RenameSave), 1, "manda o PATCH");
+        // Falhou: o campo fica pra tentar de novo, com o erro.
+        let _ = lib_msg(&mut a, board::Lib::Renamed(Err(Error::Server(403))));
+        assert!(nome(&mut a).is_some());
+        let erro = main_of(&mut a).library.error.clone().unwrap();
+        assert!(erro.contains("quem subiu"), "{erro}");
+        // O servidor devolve o som já com o nome novo: a lista passa a usar ele.
+        let novo = som(1, "Buzina alta");
+        let _ = lib_msg(&mut a, board::Lib::Renamed(Ok(novo)));
+        assert_eq!(nome(&mut a), None);
+        assert_eq!(lista_da_aba(&a)[0].1, "Buzina alta");
+    }
+
+    #[test]
+    fn soundboard_cortar_ouvir_e_salvar_nas_configuracoes() {
+        board::HEARD.with(|h| h.borrow_mut().clear());
+        let heard = || board::HEARD.with(|h| h.borrow().clone());
+        let mut a = main_app();
+        let _ = a.update(Msg::OpenSettings(Tab::Soundboard));
+        let mut cortado = som(1, "buzina");
+        cortado.trim_start = 0.5;
+        cortado.trim_end = Some(5.0);
+        let _ = lib_msg(&mut a, board::Lib::Loaded(Ok(vec![cortado.clone()])));
+        // "Ouvir" baixa com o corte salvo e toca só aqui.
+        assert_eq!(lib_msg(&mut a, board::Lib::Preview(cortado.clone())), 1);
+        let _ = lib_msg(&mut a, board::Lib::Previewed(Ok(vec![1i16; 4800].into())));
+        assert_eq!(heard(), [4800]);
+        // Abre o editor: baixa o som inteiro.
+        assert_eq!(lib_msg(&mut a, board::Lib::Trim(cortado.clone())), 1);
+        let t = |a: &mut App| {
+            let t = main_of(a).library.trim.as_ref().unwrap();
+            (t.start, t.end, t.length, t.saving)
+        };
+        assert_eq!(
+            lib_msg(&mut a, board::Lib::TrimSave),
+            0,
+            "não salva sem o áudio"
+        );
+        let pcm: std::sync::Arc<[i16]> = (0..96_000)
+            .map(|i| (i % 3000) as i16)
+            .collect::<Vec<_>>()
+            .into();
+        let _ = lib_msg(&mut a, board::Lib::TrimLoaded(1, Ok(pcm)));
+        // Corte salvo além do fim do arquivo (2 s) encolhe pro que existe.
+        assert_eq!(t(&mut a), (0.5, 2.0, 2.0, false));
+        assert_eq!(
+            main_of(&mut a).library.trim.as_ref().unwrap().peaks.len(),
+            96
+        );
+        let _ = lib_msg(&mut a, board::Lib::TrimStart(0.75));
+        let _ = lib_msg(&mut a, board::Lib::TrimEnd(1.25));
+        assert_eq!(t(&mut a), (0.75, 1.25, 2.0, false));
+        // A prévia é o pedaço da tela: 0,5 s a 48 kHz.
+        let _ = lib_msg(&mut a, board::Lib::TrimPreview);
+        assert_eq!(heard(), [4800, 24_000]);
+        let _ = lib_msg(&mut a, board::Lib::TrimWhole);
+        assert_eq!(t(&mut a), (0.0, 2.0, 2.0, false));
+        let _ = lib_msg(&mut a, board::Lib::TrimStart(0.75));
+        let _ = lib_msg(&mut a, board::Lib::TrimEnd(1.25));
+        assert_eq!(lib_msg(&mut a, board::Lib::TrimSave), 1, "manda o PATCH");
+        assert_eq!(lib_msg(&mut a, board::Lib::TrimSave), 0, "um de cada vez");
+        let _ = lib_msg(&mut a, board::Lib::Trimmed(Err(Error::Offline)));
+        assert!(
+            !t(&mut a).3,
+            "falhou: volta a poder salvar, com o editor aberto"
+        );
+        assert!(main_of(&mut a).library.error.is_some());
+        let mut salvo = cortado;
+        (salvo.trim_start, salvo.trim_end) = (0.75, Some(1.25));
+        let _ = lib_msg(&mut a, board::Lib::Trimmed(Ok(salvo)));
+        assert!(main_of(&mut a).library.trim.is_none(), "salvou: fecha");
+        assert_eq!(lista_da_aba(&a)[0].2, 0.75);
+        assert_eq!(lista_da_aba(&a)[0].3, Some(1.25));
+    }
+
+    #[test]
+    fn soundboard_editor_de_corte_cabe_na_janela_e_fica_embaixo_da_linha() {
+        use iced_test::selector::Candidate;
+
+        let mut a = main_app();
+        let _ = a.update(Msg::OpenSettings(Tab::Soundboard));
+        let mut meu = som(1, "buzina");
+        meu.uploaded_by = Some(1);
+        let _ = lib_msg(&mut a, board::Lib::Loaded(Ok(vec![meu.clone()])));
+        let _ = lib_msg(&mut a, board::Lib::Trim(meu));
+        let pcm: std::sync::Arc<[i16]> = vec![8000i16; 48_000].into();
+        let _ = lib_msg(&mut a, board::Lib::TrimLoaded(1, Ok(pcm)));
+        let mut ui = simulador(&a);
+        let texto = |ui: &mut iced_test::Simulator<'_, Msg>, alvo: &'static str| {
+            ui.find(move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content == alvo => Some(bounds),
+                _ => None,
+            })
+            .unwrap_or_else(|_| panic!("sem o texto {alvo}"))
+        };
+        let linha = texto(&mut ui, "Renomear");
+        let salvar = texto(&mut ui, "Salvar");
+        let fechar = texto(&mut ui, "Fechar");
+        assert!(
+            salvar.y > linha.y + linha.height,
+            "o editor fica abaixo da linha"
+        );
+        assert!(fechar.x > salvar.x, "Fechar depois de Salvar");
+        assert!(
+            fechar.x + fechar.width <= 1200.0,
+            "cabe na janela: {fechar:?}"
+        );
+    }
+
     #[test]
     fn soundboard_som_da_sala_respeita_cooldown_volume_e_cache() {
         let mut a = in_call(&["Ana", "Bia", "Caio"]);
@@ -4862,6 +5012,38 @@ mod tests {
         let erro = Err(Error::Unsupported);
         let _ = a.update(Msg::SoundLibrary(board::Lib::Uploaded(erro)));
         print(&a, "config-soundboard-apagar");
+        let _ = a.update(Msg::SoundLibrary(board::Lib::Cancel));
+        let _ = a.update(Msg::SoundLibrary(board::Lib::Rename(1)));
+        let nome = board::Lib::RenameInput("minha buzina alta".into());
+        let _ = a.update(Msg::SoundLibrary(nome));
+        print(&a, "config-soundboard-renomear");
+        let _ = a.update(Msg::SoundLibrary(board::Lib::RenameCancel));
+        let mut cortavel = som(1, "minha buzina");
+        cortavel.uploaded_by = Some(1);
+        let _ = a.update(Msg::SoundLibrary(board::Lib::Trim(cortavel.clone())));
+        print(&a, "config-soundboard-cortar-carregando");
+        // 1,5 s: um ataque, um decaimento e uma cauda.
+        let pcm: Vec<i16> = (0..72_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                let env = if t < 0.3 {
+                    t / 0.3
+                } else {
+                    (-(t - 0.3) * 3.0).exp()
+                };
+                ((t * 2_200.0).sin() * env * 20_000.0) as i16
+            })
+            .collect();
+        let _ = a.update(Msg::SoundLibrary(board::Lib::TrimLoaded(1, Ok(pcm.into()))));
+        let _ = a.update(Msg::SoundLibrary(board::Lib::TrimStart(0.15)));
+        let _ = a.update(Msg::SoundLibrary(board::Lib::TrimEnd(1.1)));
+        print(&a, "config-soundboard-cortar");
+        let _ = a.update(Msg::SoundLibrary(board::Lib::TrimLoaded(
+            1,
+            Err("sem faixa".into()),
+        )));
+        print(&a, "config-soundboard-cortar-erro");
+        let _ = a.update(Msg::SoundLibrary(board::Lib::TrimClose));
         main_of(&mut a).user.is_admin = true;
 
         // Linha do "Procurar atualização": baixando (botão parado), pronta e erro.
