@@ -526,6 +526,39 @@ impl Client {
             .body(bytes)
     }
 
+    /// Renomeia e/ou troca o corte de um som, como o PATCH do site: o que vem `None` fica
+    /// como está. O corte é `(início, fim)` em segundos, e fim `None` volta a tocar até o fim
+    /// do arquivo. Devolve o som já atualizado. 403 quando não foi quem subiu nem admin.
+    pub async fn update_sound(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        trim: Option<(f64, Option<f64>)>,
+    ) -> Result<Sound, Error> {
+        let resp = self.sound_patch(id, name, trim).send().await;
+        let resp = resp.map_err(|_| Error::Offline)?;
+        let status = resp.status();
+        classify_sound(status, &read_limited(resp, MAX_JSON).await?)
+    }
+
+    fn sound_patch(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        trim: Option<(f64, Option<f64>)>,
+    ) -> RequestBuilder {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".into(), json!(name));
+        }
+        if let Some((start, end)) = trim {
+            body.insert("trimStart".into(), json!(start));
+            body.insert("trimEnd".into(), json!(end));
+        }
+        let url = format!("{}/api/sounds/{id}", self.base);
+        self.authed(self.http.patch(url)).json(&body)
+    }
+
     /// 403 quando não foi quem subiu nem admin.
     pub async fn delete_sound(&self, id: i64) -> Result<(), Error> {
         let url = format!("{}/api/sounds/{id}", self.base);
@@ -880,6 +913,25 @@ mod tests {
     }
 
     #[test]
+    fn renomear_e_cortar_mandam_so_o_que_mudou_no_patch() {
+        let c = Client::new("http://localhost:3000", None);
+        let corpo = |req: RequestBuilder| {
+            let req = req.build().unwrap();
+            assert_eq!(req.method(), "PATCH");
+            assert_eq!(req.url().path(), "/api/sounds/7");
+            serde_json::from_slice::<serde_json::Value>(req.body().unwrap().as_bytes().unwrap())
+                .unwrap()
+        };
+        let nome = corpo(c.sound_patch(7, Some("Buzina"), None));
+        assert_eq!(nome, json!({"name": "Buzina"}));
+        let corte = corpo(c.sound_patch(7, None, Some((0.25, Some(1.5)))));
+        assert_eq!(corte, json!({"trimStart": 0.25, "trimEnd": 1.5}));
+        // Fim `null` desfaz o corte do fim, como o site.
+        let ate_o_fim = corpo(c.sound_patch(7, None, Some((0.0, None))));
+        assert_eq!(ate_o_fim, json!({"trimStart": 0.0, "trimEnd": null}));
+    }
+
+    #[test]
     fn chamar_pessoas_le_entregues_e_espera() {
         let ok = br#"{"ok":true,"called":3,"delivered":1}"#;
         assert_eq!(classify_call(StatusCode::OK, 60, ok), Ok((3, 1)));
@@ -969,5 +1021,62 @@ mod tests {
         logado.presence().await.unwrap();
         assert!(!logado.members().await.unwrap().is_empty());
         logado.logout().await.unwrap();
+    }
+
+    /// Renomear e cortar de ponta a ponta contra o site local, e conferir pela lista:
+    /// `CONCORD_URL=... CONCORD_USER=... CONCORD_PASS=... cargo test -- --ignored som_real`
+    #[tokio::test]
+    #[ignore]
+    async fn som_real_renomeia_e_corta_e_a_lista_mostra() {
+        let var = |n| std::env::var(n).unwrap();
+        let base = normalize_server(&var("CONCORD_URL")).unwrap();
+        let cookie = Client::new(&base, None)
+            .login(&var("CONCORD_USER"), &Secret(var("CONCORD_PASS")))
+            .await
+            .unwrap();
+        let c = Client::new(&base, Some(cookie));
+        // Wav mono de 2 s a 8 kHz.
+        let dados = vec![0u8; 32_000];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + dados.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&[
+            16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0,
+        ]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(dados.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&dados);
+        let som = c.upload_sound("teste-corte", wav).await.unwrap();
+        let achar = |lista: Vec<Sound>| lista.into_iter().find(|s| s.id == som.id).unwrap();
+
+        let r = c
+            .update_sound(som.id, Some("  teste   renomeado "), None)
+            .await;
+        assert_eq!(r.unwrap().name, "teste renomeado");
+        let r = c.update_sound(som.id, None, Some((0.25, Some(1.5)))).await;
+        let r = r.unwrap();
+        assert_eq!((r.trim_start, r.trim_end), (0.25, Some(1.5)));
+        let na_lista = achar(c.sounds().await.unwrap());
+        assert_eq!(
+            na_lista.name, "teste renomeado",
+            "o corte não desfez o nome"
+        );
+        assert_eq!((na_lista.trim_start, na_lista.trim_end), (0.25, Some(1.5)));
+        // Fim `null` volta a tocar até o fim, e o início fica.
+        c.update_sound(som.id, None, Some((0.5, None)))
+            .await
+            .unwrap();
+        let na_lista = achar(c.sounds().await.unwrap());
+        assert_eq!((na_lista.trim_start, na_lista.trim_end), (0.5, None));
+        // Nome vazio e corte ao contrário o servidor recusa.
+        assert_eq!(
+            c.update_sound(som.id, Some("   "), None).await,
+            Err(Error::Server(400))
+        );
+        assert_eq!(
+            c.update_sound(som.id, None, Some((2.0, Some(1.0)))).await,
+            Err(Error::Server(400))
+        );
+        c.delete_sound(som.id).await.unwrap();
     }
 }
