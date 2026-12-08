@@ -1664,3 +1664,7 @@ async fn bancada_soundboard() {
     call.leave();
     evento(&mut events, |e| matches!(e, Event::Ended(_))).await;
 }
+
+#[cfg(test)]
+#[path = "bancada_gtcrn.rs"]
+mod gtcrn_bench;

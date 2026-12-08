@@ -46,6 +46,10 @@ symphonia = { version = "0.6", default-features = false, features = [
     "isomp4",
     "aac",
 ] }
+# GTCRN (`audio::gtcrn`): roda o modelo ONNX em Rust puro, sem DLL, e compila no Windows.
+tract-onnx = "0.23.11"
+# STFT do GTCRN. Já vinha na árvore.
+realfft = "3.5.1"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18"
@@ -112,3 +116,24 @@ winresource = "0.1"
 iced_test = "0.14"
 # `Room::publisher_senders`, pro degrau de taxa da bancada da tela. Só entra nos testes.
 livekit = { version = "0.10", features = ["__lk-e2e-test"] }
+
+# O tract em debug é lento demais pra medir o GTCRN (`audio::gtcrn`). O cargo não aceita
+# `tract-*`, então vai um por um.
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.tract-extra]
+opt-level = 3
+[profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-nnef]
+opt-level = 3
+[profile.dev.package.tract-onnx]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.tract-transformers]
+opt-level = 3

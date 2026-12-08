@@ -415,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn gtcrn_vai_e_volta_pelo_arquivo_de_config() {
+        let c = Config {
+            noise: NoiseLevel::Gtcrn,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.noise, NoiseLevel::Gtcrn);
+        assert_eq!(back.audio_prefs().noise, NoiseLevel::Gtcrn);
+    }
+
+    #[test]
     fn volume_de_transmissao_em_zero_nao_vira_mudo_de_voz() {
         let mut c = Config::default();
         let tela = Config::screen_key("Ana");

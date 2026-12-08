@@ -3819,6 +3819,13 @@ mod tests {
     }
 
     #[test]
+    fn escolher_gtcrn_guarda_na_config() {
+        let mut a = in_call(&["Ana"]);
+        let _ = a.update(Msg::Noise(NoiseLevel::Gtcrn));
+        assert_eq!(a.config.audio_prefs().noise, NoiseLevel::Gtcrn);
+    }
+
+    #[test]
     fn trocar_de_servidor_e_encerrar_sessao_saem_da_call() {
         for msg in [Msg::ChangeServer, Msg::Logout] {
             let mut a = in_call(&["Ana"]);
@@ -4892,6 +4899,9 @@ mod tests {
         print(&a, "voz-auto-falando");
         voz(&mut a, true, -40.0, -62.0, false);
         print(&a, "voz-auto-silencio");
+        a.config.noise = NoiseLevel::Gtcrn;
+        print(&a, "voz-gtcrn");
+        a.config.noise = NoiseLevel::default();
         voz(&mut a, false, -40.0, -55.0, false);
         print(&a, "voz-manual-abaixo");
         voz(&mut a, false, -40.0, -22.0, true);

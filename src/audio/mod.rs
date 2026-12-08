@@ -4,6 +4,7 @@
 pub(crate) mod bancada;
 mod device;
 mod gate;
+mod gtcrn;
 mod mic;
 mod mixer;
 mod worker;
@@ -39,6 +40,8 @@ pub enum NoiseLevel {
     /// RNNoise depois do APM.
     #[default]
     Rnnoise,
+    /// GTCRN: rede maior que o RNNoise, a 16 kHz e com uns 30 ms a mais de atraso.
+    Gtcrn,
 }
 
 /// Quando o mic abre, como a sensibilidade de entrada do Discord.

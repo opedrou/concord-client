@@ -561,6 +561,7 @@ impl std::fmt::Display for Noise {
             NoiseLevel::Off => "Desligada",
             NoiseLevel::Apm => "Navegador",
             NoiseLevel::Rnnoise => "RNNoise",
+            NoiseLevel::Gtcrn => "GTCRN",
         })
     }
 }
@@ -568,7 +569,13 @@ impl std::fmt::Display for Noise {
 fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
     let devices = m.devices.clone().unwrap_or_default();
     let noise = pick_list(
-        [NoiseLevel::Off, NoiseLevel::Apm, NoiseLevel::Rnnoise].map(Noise),
+        [
+            NoiseLevel::Off,
+            NoiseLevel::Apm,
+            NoiseLevel::Rnnoise,
+            NoiseLevel::Gtcrn,
+        ]
+        .map(Noise),
         Some(Noise(config.noise)),
         |n| Msg::Noise(n.0),
     )
