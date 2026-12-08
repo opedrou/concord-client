@@ -46,6 +46,9 @@ symphonia = { version = "0.6", default-features = false, features = [
     "isomp4",
     "aac",
 ] }
+# Fundo da câmera (`camera::segment`): roda o modelo de segmentação em ONNX. Rust puro, compila
+# no Windows e no container de release sem DLL.
+tract-onnx = "0.23.11"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18"
@@ -76,6 +79,8 @@ windows = { version = "0.62", features = [
 ] }
 # Ícone na bandeja (`tray`). Só aqui: no Linux ele puxaria o GTK.
 tray-icon = { version = "0.26", default-features = false }
+# Captura da câmera (`camera`): Media Foundation. Sem `decoding`: o MJPEG sai pelo `image`.
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 
 # O libwebrtc embute `pw_*` vazios: linkar libpipewire derruba o processo. Por isso
 # `cpal` só pelo backend PulseAudio.
@@ -93,6 +98,9 @@ zbus = "5"
 # Bandeja pelo StatusNotifierItem (`tray`). Sem o `tokio` padrão, que liga o `zbus/tokio` na
 # árvore toda.
 ksni = { version = "=0.3.7", default-features = false, features = ["async-io"] }
+# Captura da câmera (`camera`): V4L2 direto (`v4l2-sys-mit`), sem `libv4l`, então o container de
+# release não precisa de pacote novo. Sem `decoding` (puxaria o mozjpeg): o MJPEG sai pelo `image`.
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-v4l"] }
 
 # Cópia do livekit 0.10.1 com um patch: manda TF_STEREO quando a fonte tem 2 canais, como o
 # livekit-client. Sem isso o áudio da transmissão chega mono (`vendor/livekit`, procurar

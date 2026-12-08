@@ -205,6 +205,8 @@ struct Main {
     notice_retry: Option<String>,
     /// Lista do sistema, lida ao abrir a aba Voz.
     devices: Option<Devices>,
+    /// Câmeras do sistema, lidas ao abrir a aba Câmera.
+    camera_devices: Option<Vec<String>>,
     /// Motor de teste da aba Voz; só existe sem call.
     probe: Probe,
     next_probe: u64,
@@ -273,6 +275,7 @@ pub enum Tab {
     Profile,
     /// Só pra admin.
     Admin,
+    Camera,
 }
 
 #[derive(Clone, Debug)]
@@ -464,6 +467,12 @@ pub enum Msg {
     Talk(talk::Msg),
     /// Aba Admin das configurações: usuários, canais e webhook.
     Admin(admin::Msg),
+    /// Liga ou desliga a própria câmera (botão da barra e Ctrl+Shift+V).
+    ToggleCamera,
+    CameraDevice(Option<String>),
+    CameraBackground(crate::camera::Background),
+    /// Câmeras do sistema, lidas ao abrir a aba Câmera.
+    CameraDevices(Vec<String>),
 }
 
 /// O que a pessoa fez, pro log: cliques e escolhas, nunca texto digitado nem título de
@@ -477,6 +486,9 @@ fn action(msg: &Msg) -> Option<String> {
         Msg::Logout => "saiu da conta".into(),
         Msg::ToggleMic => "clicou no mic".into(),
         Msg::ToggleDeafen => "clicou em ensurdecer".into(),
+        Msg::ToggleCamera => "clicou na câmera".into(),
+        Msg::CameraDevice(d) => format!("escolheu a câmera {}", device(d)),
+        Msg::CameraBackground(b) => format!("escolheu o fundo {b}"),
         Msg::JoinChannel(slug) => format!("entrou na call {slug}"),
         Msg::Leave => "saiu da call".into(),
         Msg::OpenVolume(name) => format!("abriu o volume de {name}"),
@@ -1024,6 +1036,52 @@ impl App {
                 });
                 Task::none()
             }
+            Msg::ToggleCamera if !matches!(self.screen, Screen::Main(_)) => Task::none(),
+            Msg::ToggleCamera => {
+                let (device, background) =
+                    (self.config.camera.clone(), self.config.camera_background);
+                if let Some(active) = self.call_mut()
+                    && let Some(call) = &active.call
+                {
+                    if matches!(
+                        active.camera,
+                        crate::camera::State::Off | crate::camera::State::Failed
+                    ) {
+                        active.camera = crate::camera::State::Starting;
+                        call.start_camera(device, background);
+                    } else {
+                        call.stop_camera();
+                    }
+                }
+                Task::none()
+            }
+            Msg::CameraDevice(name) => {
+                self.config.camera = name.clone();
+                self.persist();
+                // Ligada, troca a câmera na hora.
+                let background = self.config.camera_background;
+                if let Some(active) = self.call_mut()
+                    && let Some(call) = &active.call
+                    && active.camera != crate::camera::State::Off
+                {
+                    call.start_camera(name, background);
+                }
+                Task::none()
+            }
+            Msg::CameraBackground(background) => {
+                self.config.camera_background = background;
+                self.persist();
+                if let Some(call) = self.call_mut().and_then(|a| a.call.as_ref()) {
+                    call.set_camera_background(background);
+                }
+                Task::none()
+            }
+            Msg::CameraDevices(list) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.camera_devices = Some(list);
+                }
+                Task::none()
+            }
             Msg::JoinChannel(slug) => self.join_channel(slug),
             Msg::EngineStarted(id, result) => self.engine_started(id, result),
             Msg::CallEvent(id, event) => self.call_event(id, event),
@@ -1389,6 +1447,14 @@ impl App {
                         Screen::Main(m) => board::library(m, &self.config, board::Lib::Load),
                         _ => Task::none(),
                     };
+                }
+                if tab == Tab::Camera {
+                    self.stop_probe();
+                    // Só lista, não abre a câmera. Bloqueia: lê fora da thread da interface.
+                    return Task::future(async {
+                        let list = tokio::task::spawn_blocking(crate::camera::devices).await;
+                        Msg::CameraDevices(list.unwrap_or_default())
+                    });
                 }
                 if tab != Tab::Voice {
                     self.stop_probe();
@@ -2064,6 +2130,7 @@ impl App {
                 self.persist();
             }
             call::Event::ShareAudio(view) => active.set_share_audio(view),
+            call::Event::Camera(state) => active.camera = state,
             call::Event::Viewers(viewers) => active.viewers = viewers,
             call::Event::Preview(identity, picture) => active.set_preview(identity, picture),
             call::Event::Sound { by, sound } => {
@@ -2386,6 +2453,7 @@ impl App {
             notice: None,
             notice_retry: None,
             devices: None,
+            camera_devices: None,
             probe: Probe::Off,
             next_probe: 0,
             monitor: false,
@@ -2666,6 +2734,7 @@ fn keys(event: keyboard::Event) -> Option<Msg> {
                 "m" => Some(Msg::ToggleMic),
                 "d" => Some(Msg::ToggleDeafen),
                 "f" => Some(Msg::ToggleFoco),
+                "v" => Some(Msg::ToggleCamera),
                 _ => None,
             }
         }
@@ -3208,11 +3277,95 @@ mod tests {
             tecla("f", M::empty(), false),
             Some(Msg::ToggleFullscreen)
         ));
+        assert!(matches!(
+            tecla("V", ctrl_shift, false),
+            Some(Msg::ToggleCamera)
+        ));
+        assert!(tecla("v", ctrl_shift, true).is_none(), "tecla segurada");
+        assert!(tecla("v", M::CTRL, false).is_none(), "falta o Shift");
         assert!(tecla("m", M::CTRL, false).is_none(), "falta o Shift");
         assert!(tecla("f", M::CTRL, false).is_none(), "F com modificador");
         assert!(tecla("m", M::empty(), false).is_none(), "M solto");
         assert!(tecla("m", ctrl_shift, true).is_none(), "tecla segurada");
         assert!(tecla("f", M::empty(), true).is_none(), "tecla segurada");
+    }
+
+    /// A própria câmera ligada atualiza o tile local: antes o relógio só andava com a câmera
+    /// de outra pessoa, e a prévia minha ficava congelada no primeiro quadro.
+    #[test]
+    fn camera_propria_ligada_liga_o_relogio_e_o_botao_acende() {
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let mut eu = voice::test_live("Opedro", false);
+        eu.is_local = true;
+        eu.camera = true;
+        let _ = a.update(Msg::CallEvent(id, call::Event::Participants(vec![eu])));
+        assert!(call_of(&mut a).camera_clock(), "câmera minha sem relógio");
+
+        assert_eq!(call_of(&mut a).camera, crate::camera::State::Off);
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Camera(crate::camera::State::On),
+        ));
+        assert_eq!(call_of(&mut a).camera, crate::camera::State::On);
+        let _ = a.update(Msg::CallEvent(
+            id,
+            call::Event::Camera(crate::camera::State::Failed),
+        ));
+        assert_eq!(call_of(&mut a).camera, crate::camera::State::Failed);
+    }
+
+    /// Sem a call conectada (o motor ainda abre) o botão e o atalho não fazem nada, e fora
+    /// da tela principal o atalho também não.
+    #[test]
+    fn ligar_a_camera_sem_call_conectada_nao_faz_nada() {
+        let mut a = in_call(&["Ana"]);
+        let _ = a.update(Msg::ToggleCamera);
+        assert_eq!(call_of(&mut a).camera, crate::camera::State::Off);
+        let mut fora = app(form());
+        let _ = fora.update(Msg::ToggleCamera);
+    }
+
+    #[test]
+    fn camera_e_fundo_escolhidos_ficam_na_config() {
+        use crate::camera::Background;
+        let mut a = main_app();
+        let _ = a.update(Msg::CameraDevice(Some("Webcam USB".into())));
+        let _ = a.update(Msg::CameraBackground(Background::Desfoque));
+        assert_eq!(a.config.camera.as_deref(), Some("Webcam USB"));
+        assert_eq!(a.config.camera_background, Background::Desfoque);
+        let _ = a.update(Msg::CameraDevice(None));
+        assert_eq!(a.config.camera, None);
+    }
+
+    /// O botão da câmera fica na barra, inteiro, entre o dos fones e o da transmissão.
+    #[test]
+    fn botao_da_camera_cabe_na_barra() {
+        let mut a = in_call(&["Ana"]);
+        let id = call_id(&mut a);
+        let mut ui = simulador(&a);
+        let camera = ui
+            .find(iced::widget::Id::new("camera"))
+            .expect("botão da câmera")
+            .bounds();
+        let janela = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(1200.0, 760.0));
+        assert!(camera.is_within(&janela), "fora da janela: {camera:?}");
+        assert_eq!((camera.width, camera.height), (46.0, 46.0));
+        let sair = ui.find("Sair").expect("Sair").bounds();
+        assert!(camera.x + camera.width < sair.x, "câmera depois do Sair");
+        let _ = id;
+    }
+
+    #[test]
+    fn aba_camera_lista_as_cameras_e_os_fundos() {
+        let mut a = main_app();
+        let _ = a.update(Msg::OpenSettings(Tab::Camera));
+        let _ = a.update(Msg::CameraDevices(vec!["Webcam USB".into()]));
+        a.config.camera = Some("Webcam USB".into());
+        let mut ui = simulador(&a);
+        for texto in ["Câmera", "Fundo", "Nenhum", "Desfoque", "Mesa", "Natureza"] {
+            assert!(ui.find(texto).is_ok(), "falta {texto:?} na aba");
+        }
     }
 
     #[test]
@@ -5494,11 +5647,20 @@ mod tests {
             (Tab::Account, "config-conta"),
             (Tab::Profile, "config-perfil"),
             (Tab::Voice, "config-voz"),
+            (Tab::Camera, "config-camera"),
             (Tab::Notifications, "config-notificacoes"),
             (Tab::About, "config-sobre"),
         ] {
             main_of(&mut a).settings = Some(tab);
             main_of(&mut a).vault_ok = false;
+            if tab == Tab::Camera {
+                a.config.camera = Some("Webcam HD (/dev/video0)".into());
+                a.config.camera_background = crate::camera::Background::Desfoque;
+                main_of(&mut a).camera_devices = Some(vec![
+                    "Webcam HD (/dev/video0)".into(),
+                    "Câmera virtual".into(),
+                ]);
+            }
             if tab == Tab::Voice {
                 a.config.input = Some("Microfone USB (hw:1,0)".into());
                 main_of(&mut a).devices = Some(Devices {
@@ -5754,6 +5916,26 @@ mod tests {
             let _ = a.update(Msg::CameraReady(who.into(), Some(alocada(640, h))));
         }
         print(&a, "palco-camera");
+        // Minha câmera ligada: o botão aceso na barra e a prévia no meu tile.
+        let (mut a, id) = palco(4);
+        let lista = nomes[..4]
+            .iter()
+            .enumerate()
+            .map(|(i, nome)| {
+                let mut l = voice::test_live(nome, i == 1);
+                l.is_local = i == 0;
+                l.camera = i == 0;
+                l
+            })
+            .collect();
+        let _ = a.update(Msg::CallEvent(id, call::Event::Participants(lista)));
+        let camera = call::Event::Camera(crate::camera::State::On);
+        let _ = a.update(Msg::CallEvent(id, camera));
+        let _ = a.update(Msg::CameraReady(
+            "Opedro__1".into(),
+            Some(alocada(640, 360)),
+        ));
+        print(&a, "palco-camera-propria");
         let (mut a, id) = palco(4);
         let _ = a.update(Msg::CallEvent(id, call::Event::Reconnecting { attempt: 3 }));
         let _ = a.update(Msg::OpenVolume("Ana".into()));

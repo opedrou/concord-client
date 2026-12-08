@@ -82,6 +82,8 @@ pub struct ActiveCall {
     pub volume_panel: Option<String>,
     /// Vem da call, por `Event::Share`.
     pub share: share::State,
+    /// Vem da call, por `Event::Camera`.
+    pub camera: crate::camera::State,
     /// Painel de qualidade aberto.
     pub share_panel: bool,
     /// Telas e janelas do seletor do Windows, com a miniatura, lidas ao abrir o painel.
@@ -195,6 +197,7 @@ impl ActiveCall {
             fading: HashMap::new(),
             volume_panel: None,
             share: share::State::Off,
+            camera: crate::camera::State::Off,
             share_panel: false,
             share_sources: None,
             share_source: None,
@@ -681,7 +684,7 @@ impl ActiveCall {
 
     /// Relógio das câmeras: só com alguém de câmera ligada.
     pub fn camera_clock(&self) -> bool {
-        self.live.iter().flatten().any(|l| l.camera && !l.is_local)
+        self.live.iter().flatten().any(|l| l.camera)
     }
 
     /// Quadros novos de câmera pra subir pra GPU, um por pessoa, de quem não tem um subindo.
@@ -694,7 +697,12 @@ impl ActiveCall {
             if self.cameras_pending.contains(&l.identity) {
                 continue;
             }
-            if let Some(p) = call.cameras().take(&l.identity) {
+            let frame = if l.is_local {
+                call.camera_preview().take()
+            } else {
+                call.cameras().take(&l.identity)
+            };
+            if let Some(p) = frame {
                 self.cameras_pending.insert(l.identity.clone());
                 let handle = image::Handle::from_rgba(p.width, p.height, p.rgba);
                 out.push((l.identity.clone(), handle));

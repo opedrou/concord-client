@@ -312,6 +312,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
             item("Conta", Tab::Account),
             item("Perfil", Tab::Profile),
             item("Voz", Tab::Voice),
+            item("Câmera", Tab::Camera),
             item("Notificações", Tab::Notifications),
             item("Soundboard", Tab::Soundboard),
             item("Sobre", Tab::About)
@@ -332,6 +333,7 @@ pub fn settings<'a>(m: &'a Main, config: &'a Config, tab: Tab) -> Element<'a, Ms
         Tab::Soundboard => super::board::library_panel(m),
         Tab::About => about_panel(m),
         Tab::Admin => super::admin::panel(m),
+        Tab::Camera => camera_panel(m, config),
     };
     let close = button(container(icon(CLOSE, 16.0, FG2)).center(32))
         .padding(0)
@@ -592,6 +594,30 @@ impl std::fmt::Display for Noise {
             NoiseLevel::Rnnoise => "RNNoise",
         })
     }
+}
+
+/// Câmera e fundo. Sem prévia aqui: a câmera só acende na call, quando a pessoa liga.
+fn camera_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
+    let names = m.camera_devices.clone().unwrap_or_default();
+    let background = row(crate::camera::Background::ALL.map(|b| {
+        let style = if config.camera_background == b {
+            theme::primary
+        } else {
+            theme::outline
+        };
+        action(b.label(), Msg::CameraBackground(b), style)
+    }))
+    .spacing(8);
+    column![
+        title("Câmera"),
+        device_field("Câmera", &names, &config.camera, Msg::CameraDevice, None),
+        labeled("Fundo", background),
+        text("Liga na call, pelo botão da barra ou com Ctrl+Shift+V. O fundo troca com a câmera ligada.")
+            .size(13)
+            .color(FG2),
+    ]
+    .spacing(14)
+    .into()
 }
 
 fn voice_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {

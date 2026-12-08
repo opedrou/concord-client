@@ -13,6 +13,7 @@ mod audio;
 mod autostart;
 mod awake;
 mod call;
+mod camera;
 mod chat;
 mod config;
 mod health;
