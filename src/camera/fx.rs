@@ -136,7 +136,37 @@ pub fn blurred(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
     let small = RgbaImage::from_raw(sw as u32, sh as u32, shrink(rgba, w, h, sw, sh))
         .unwrap_or_else(|| RgbaImage::new(sw as u32, sh as u32));
     let small = imageops::blur(&small, 1.5);
-    imageops::resize(&small, w as u32, h as u32, imageops::FilterType::Triangle).into_raw()
+    upscale(small.as_raw(), sw, sh, w, h)
+}
+
+/// Amplia RGBA por interpolação linear, com os pesos em 1/256. O `imageops::resize` levava
+/// uns 27 ms pra chegar a 1280x720, mais que um quadro inteiro a 30 fps.
+pub fn upscale(src: &[u8], sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
+    let axis = |n: usize, sn: usize| -> Vec<(usize, usize, u32)> {
+        (0..n)
+            .map(|i| {
+                let f = ((i as f32 + 0.5) * sn as f32 / n as f32 - 0.5).clamp(0.0, sn as f32 - 1.0);
+                let a = f as usize;
+                (a, (a + 1).min(sn - 1), ((f - a as f32) * 256.0) as u32)
+            })
+            .collect()
+    };
+    let (ax, ay) = (axis(w, sw), axis(h, sh));
+    let mut out = vec![0u8; w * h * 4];
+    for (y, &(y0, y1, wy)) in ay.iter().enumerate() {
+        let (r0, r1) = (&src[y0 * sw * 4..][..sw * 4], &src[y1 * sw * 4..][..sw * 4]);
+        let row = &mut out[y * w * 4..][..w * 4];
+        for (o, &(x0, x1, wx)) in row.chunks_exact_mut(4).zip(&ax) {
+            for c in 0..4 {
+                let lerp = |r: &[u8]| {
+                    let (a, b) = (u32::from(r[x0 * 4 + c]), u32::from(r[x1 * 4 + c]));
+                    a * (256 - wx) + b * wx
+                };
+                o[c] = ((lerp(r0) * (256 - wy) + lerp(r1) * wy) >> 16) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Imagem de fundo cortada pra cobrir `w` x `h`.

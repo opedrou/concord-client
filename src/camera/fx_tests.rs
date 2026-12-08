@@ -189,3 +189,65 @@ fn foto_de_pessoa_fica_e_o_fundo_troca() {
         saida.save(nome).unwrap();
     }
 }
+
+/// A ampliação do fundo borrado: cor chapada continua chapada, e entre dois pixels sai o
+/// meio-termo, sem passar das pontas.
+#[test]
+fn ampliar_interpola_sem_estourar() {
+    let chapado = upscale(&flat(4, 2, [10, 200, 30]), 4, 2, 40, 20);
+    assert_eq!(chapado.len(), 40 * 20 * 4);
+    assert!(chapado.chunks(4).all(|p| p == [10, 200, 30, 255]));
+
+    let dois = [0, 0, 0, 255, 255, 255, 255, 255];
+    let largo = upscale(&dois, 2, 1, 8, 1);
+    let r: Vec<u8> = largo.chunks(4).map(|p| p[0]).collect();
+    assert_eq!((r[0], r[7]), (0, 255), "pontas iguais às de origem: {r:?}");
+    assert!(r.windows(2).all(|w| w[0] <= w[1]), "sobe sem voltar: {r:?}");
+    // O meio cai entre o 3 e o 4, simétricos em volta de 127,5.
+    assert!(
+        (u32::from(r[3]) + u32::from(r[4])).abs_diff(255) <= 2,
+        "meio: {r:?}"
+    );
+}
+
+/// Custo por quadro de 1280x720 já aquecido (modelo carregado, máscara e imagem prontas),
+/// com a máscara rodando a cada [`EVERY`] quadros como na câmera:
+/// `cargo test --release camera::fx -- --ignored --nocapture custo_do_fundo`
+#[test]
+#[ignore]
+fn custo_do_fundo_por_quadro() {
+    let (w, h) = (1280usize, 720usize);
+    let quadro: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [
+                (x * 7 % 251) as u8,
+                (y * 5 % 241) as u8,
+                ((x + y) % 239) as u8,
+                255,
+            ]
+        })
+        .collect();
+    for fundo in Background::ALL {
+        let mut fx = Effects::default();
+        let mut frame = Frame {
+            width: w as u32,
+            height: h as u32,
+            rgba: quadro.clone(),
+        };
+        for _ in 0..4 {
+            frame.rgba.copy_from_slice(&quadro);
+            fx.apply(fundo, &mut frame);
+        }
+        let mut tempos = Vec::new();
+        for _ in 0..30 {
+            frame.rgba.copy_from_slice(&quadro);
+            let inicio = std::time::Instant::now();
+            fx.apply(fundo, &mut frame);
+            tempos.push(inicio.elapsed());
+        }
+        let media = tempos.iter().sum::<std::time::Duration>() / tempos.len() as u32;
+        let pior = tempos.iter().max().unwrap();
+        println!("CUSTO {fundo}: média {media:?}, pior {pior:?} por quadro");
+    }
+}
