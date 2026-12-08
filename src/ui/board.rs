@@ -723,7 +723,10 @@ fn expire(id: u64, seq: u64) -> Task<App> {
 
 /// "Fulano tocou tal som", acima da barra, com o painel fechado.
 pub fn notice(call: &ActiveCall) -> Option<Element<'_, App>> {
-    let line = call.board.notice.as_deref().filter(|_| !call.board.open)?;
+    // Abre no mesmo lugar dos painéis acima da barra: com um aberto, cobriria o pé dele. O da
+    // soundboard já mostra o aviso no rodapé.
+    let panel = call.board.open || call.people.is_some() || call.talk.open;
+    let line = call.board.notice.as_deref().filter(|_| !panel)?;
     Some(
         container(text(line).size(13.5).font(theme::SEMIBOLD).color(IDLE))
             .padding([7, 14])

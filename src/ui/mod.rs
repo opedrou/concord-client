@@ -4655,6 +4655,28 @@ mod tests {
     }
 
     #[test]
+    fn aviso_da_soundboard_nao_cobre_os_paineis_acima_da_barra() {
+        let mut a = in_call(&["Ana"]);
+        let _ = tocou(&mut a, "Ana", som(1, "buzina"));
+        assert!(board::notice(call_of(&mut a)).is_some());
+        let _ = a.update(Msg::Talk(talk::Msg::Open));
+        assert!(
+            board::notice(call_of(&mut a)).is_none(),
+            "chat da call aberto"
+        );
+        let _ = a.update(Msg::People(people::Msg::Open));
+        assert!(
+            board::notice(call_of(&mut a)).is_none(),
+            "Chamar pessoas aberto"
+        );
+        let _ = a.update(Msg::CloseVolume);
+        assert!(
+            board::notice(call_of(&mut a)).is_some(),
+            "sem painel, volta"
+        );
+    }
+
+    #[test]
     fn clicar_fora_fecha_qualquer_painel() {
         let mut a = in_call(&["Ana"]);
         let _ = a.update(Msg::OpenVolume("Ana".into()));
