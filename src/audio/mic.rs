@@ -1,5 +1,5 @@
-//! Cadeia do mic: APM -> ganho manual -> RNNoise -> limite -> gate. Processa bloco a bloco,
-//! sem I/O.
+//! Cadeia do mic: APM -> ganho manual -> RNNoise -> limite -> gate -> modificador de voz.
+//! Processa bloco a bloco, sem I/O.
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use nnnoiseless::DenoiseState;
 

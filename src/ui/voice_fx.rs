@@ -38,24 +38,18 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
         .color(fg2()),
     ]
     .spacing(6);
-    // "Padrão" volta só aquele slider ao neutro.
-    let reset = |changed: bool, back: VoiceFx| changed.then_some(back);
-
     let mut list = Column::new()
         .push(labeled("Presets", presets))
         .push(knob(
             "Tom",
-            Some("Acima de zero fica fino, abaixo fica grosso. Atrasa a voz até 15 ms."),
+            Some("Fino acima de zero, grosso abaixo."),
             (-f32::from(PITCH_MAX), f32::from(PITCH_MAX)),
             f32::from(fx.pitch),
-            format!("{:+} semitons", fx.pitch),
-            reset(
-                fx.pitch != plain.pitch,
-                VoiceFx {
-                    pitch: plain.pitch,
-                    ..fx
-                },
-            ),
+            match fx.pitch {
+                0 => "0 semitons".to_owned(),
+                p => format!("{p:+} semitons"),
+            },
+            f32::from(plain.pitch),
             move |v| VoiceFx {
                 pitch: v as i16,
                 ..fx
@@ -67,13 +61,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (0.0, 100.0),
             f32::from(fx.robot),
             format!("{}%", fx.robot),
-            reset(
-                fx.robot != plain.robot,
-                VoiceFx {
-                    robot: plain.robot,
-                    ..fx
-                },
-            ),
+            f32::from(plain.robot),
             move |v| VoiceFx {
                 robot: v as u8,
                 ..fx
@@ -86,13 +74,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (f32::from(ROBOT_HZ.0), f32::from(ROBOT_HZ.1)),
             f32::from(fx.robot_hz),
             format!("{} Hz", fx.robot_hz),
-            reset(
-                fx.robot_hz != plain.robot_hz,
-                VoiceFx {
-                    robot_hz: plain.robot_hz,
-                    ..fx
-                },
-            ),
+            f32::from(plain.robot_hz),
             move |v| VoiceFx {
                 robot_hz: v as u16,
                 ..fx
@@ -106,13 +88,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (0.0, 100.0),
             f32::from(fx.radio),
             format!("{}%", fx.radio),
-            reset(
-                fx.radio != plain.radio,
-                VoiceFx {
-                    radio: plain.radio,
-                    ..fx
-                },
-            ),
+            f32::from(plain.radio),
             move |v| VoiceFx {
                 radio: v as u8,
                 ..fx
@@ -124,13 +100,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (0.0, 100.0),
             f32::from(fx.echo),
             format!("{}%", fx.echo),
-            reset(
-                fx.echo != plain.echo,
-                VoiceFx {
-                    echo: plain.echo,
-                    ..fx
-                },
-            ),
+            f32::from(plain.echo),
             move |v| VoiceFx {
                 echo: v as u8,
                 ..fx
@@ -143,13 +113,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (f32::from(ECHO_MS.0), f32::from(ECHO_MS.1)),
             f32::from(fx.echo_ms),
             format!("{} ms", fx.echo_ms),
-            reset(
-                fx.echo_ms != plain.echo_ms,
-                VoiceFx {
-                    echo_ms: plain.echo_ms,
-                    ..fx
-                },
-            ),
+            f32::from(plain.echo_ms),
             move |v| VoiceFx {
                 echo_ms: v as u16,
                 ..fx
@@ -163,13 +127,7 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
             (0.0, 100.0),
             f32::from(fx.reverb),
             format!("{}%", fx.reverb),
-            reset(
-                fx.reverb != plain.reverb,
-                VoiceFx {
-                    reverb: plain.reverb,
-                    ..fx
-                },
-            ),
+            f32::from(plain.reverb),
             move |v| VoiceFx {
                 reverb: v as u8,
                 ..fx
@@ -179,16 +137,18 @@ pub fn panel<'a>(m: &'a Main, config: &'a Config) -> Option<Element<'a, Msg>> {
     Some(list.spacing(14).padding([8, 0]).into())
 }
 
-/// Slider de um efeito, como os da aba Voz: grava ao soltar e tem o "Padrão".
+/// Slider de um efeito, como os da aba Voz: grava ao soltar, e o "Padrão" volta só ele
+/// ao neutro.
 fn knob<'a>(
     label: &'a str,
     help: Option<&'a str>,
     (min, max): (f32, f32),
     value: f32,
     shown: String,
-    reset: Option<VoiceFx>,
+    neutral: f32,
     set: impl Fn(f32) -> VoiceFx + 'a,
 ) -> Element<'a, Msg> {
+    let reset = (value != neutral).then(|| Msg::VoiceFx(set(neutral), true));
     labeled(
         label,
         column![
@@ -196,7 +156,7 @@ fn knob<'a>(
                 .step(1.0f32)
                 .on_release(Msg::VolumeDone)
                 .width(Length::Fill),
-            reset_line(help, shown, reset.map(|fx| Msg::VoiceFx(fx, true))),
+            reset_line(help, shown, reset),
         ]
         .spacing(2),
     )
