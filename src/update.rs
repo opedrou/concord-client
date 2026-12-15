@@ -38,16 +38,15 @@ const ASSET: &str = "concord-client-linux-x86_64";
 /// Novidades mostradas uma vez, na primeira abertura depois de atualizar. Só aparecem se a
 /// versão daqui for a do `Cargo.toml`: texto esquecido de uma versão velha não volta como novo.
 pub const NEWS: (&str, &[&str]) = (
-    "0.1.21",
+    "0.1.22",
     &[
-        "Câmera própria: botão na barra e Ctrl+Shift+V, com fundo desfocado ou imagem. A câmera \
-         e o fundo ficam em Configurações › Câmera.",
-        "Na call: modo foco (Ctrl+Shift+F), modo teatro (T), chat da call junto com o do site e \
-         o último quadro com aviso quando a transmissão termina.",
-        "Soundboard: ouvir só pra você, renomear e cortar. Redução de ruído GTCRN como quarto \
-         nível, em Configurações › Voz.",
-        "Configurações ganharam Perfil (foto e senha), Aparência (tema claro) e, para \
-         administradores, Admin (contas, canais e webhook).",
+        "Modificador de voz, em teste e desligado por padrão: muda o tom da voz que os outros \
+         ouvem e põe robô, rádio, eco e reverb, com presets. Fica em Configurações › \
+         Experimental e na aba \"Em teste\" desta janela.",
+        "\"Ouvir minha voz\" também funciona dentro da call: toca no fone o que vai pra sala.",
+        "Saíram o som de abertura e o \"Transmitir de novo\": a tela ou janela é escolhida a \
+         cada transmissão.",
+        "Admin: saiu a seção do webhook do \"Chamar pessoas\", que o servidor não tem mais.",
     ],
 );
 
@@ -56,9 +55,7 @@ pub const NEWS: (&str, &[&str]) = (
 pub const EXPERIMENTAL: &[&str] = &[
     "Modificador de voz: muda o tom da voz que os outros ouvem e põe efeitos de robô, rádio, \
      eco e reverb.",
-    "Overlay: mostra por cima do jogo quem está na call e a transmissão que você assiste, com \
-     transparência ajustável.",
-    "Os dois vêm desligados até serem testados. Para ligar, abra Configurações › Experimental.",
+    "Vem desligado até ser testado. Para ligar, abra Configurações › Experimental.",
 ];
 
 /// Novidades desta versão que a pessoa ainda não viu. Instalação nova (sem servidor salvo)

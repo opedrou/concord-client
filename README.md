@@ -4,7 +4,7 @@ Cliente desktop nativo do [Concord](https://github.com/opedrou/concord), em Rust
 Linux. Entra nas mesmas salas do site e aponta para qualquer servidor Concord: o endereço é
 escolhido na primeira abertura.
 
-**Versão atual: v0.1.21.** Baixe na [última release](https://github.com/opedrou/concord-client/releases/latest).
+**Versão atual: v0.1.22.** Baixe na [última release](https://github.com/opedrou/concord-client/releases/latest).
 
 ## O que já faz
 
@@ -12,13 +12,15 @@ escolhido na primeira abertura.
   sensibilidade e ganho de entrada. Volume e botão de silenciar por pessoa, troca de dispositivo no meio da call, e
   o fone que cai volta sozinho quando reconecta. Avisa quem não está te ouvindo, call sendo
   gravada e conexão instável. Redução de ruído em quatro níveis, até o GTCRN. Em Configurações ›
-  Voz dá pra testar a saída e ouvir a própria voz sem entrar numa call. Atalhos: Ctrl+Shift+M
+  Voz dá pra testar a saída e ouvir a própria voz, fora ou dentro da call. Atalhos: Ctrl+Shift+M
   liga e desliga o mic, Ctrl+Shift+D o fone.
+- **Modificador de voz** (em teste, vem desligado): em Configurações › Experimental, muda o tom
+  da voz que os outros ouvem e põe robô, rádio, eco e reverb, com presets.
 - **Modo foco:** Ctrl+Shift+F cala a voz de todo mundo menos de quem você marcar, só pra você.
   Quem fala sabe que você não está ouvindo, como no site.
 - **Transmitir a tela:** tela inteira ou janela, com o som do que está tocando, em estéreo. Dá
   pra trocar a tela e ligar ou desligar o áudio sem parar a transmissão, com prévia do que está
-  saindo. A última tela fica lembrada e pode ser transmitida de novo sem o seletor.
+  saindo.
 - **Assistir** a transmissão dos outros, com o som, também de quem transmite pelo site, vendo
   quem mais está assistindo. Duplo clique ou `F` alterna a tela cheia, e `T` abre o modo teatro,
   só com a transmissão na janela. Quando a pessoa para, fica o último quadro com o aviso.
@@ -98,46 +100,38 @@ o seletor de tela do sistema (xdg-desktop-portal).
 - Cada som da soundboard toca por até 2 min.
 - O GTCRN corta o som acima de 8 kHz e soma uns 30 ms de atraso.
 - A câmera própria ainda não foi testada com uma webcam de verdade.
+- Mudar o tom no modificador de voz atrasa a voz uns 15 ms.
 
-## Novidades da v0.1.21
+## Novidades da v0.1.22
 
 ### Novo
-- **Câmera própria:** botão na barra da call e Ctrl+Shift+V. Em Configurações › Câmera se escolhe
-  a câmera e o fundo: nenhum, desfocado, mesa ou natureza. Sai em 720p com camadas menores, como
-  no site.
-- **Modo foco:** Ctrl+Shift+F cala a voz de todo mundo menos de quem você marcar no painel de
-  volume da pessoa (botão direito no tile). Soundboard e som da transmissão seguem tocando. Uma
-  faixa vermelha mostra que está ligado, e quem fala vê que você não está ouvindo.
-- **Modo teatro:** `T` ou o botão no tile da transmissão deixa só ela na janela. `F` liga a tela
-  cheia e Esc sai.
-- **Fim de transmissão:** quando quem você assiste para, fica o último quadro com o aviso. Se a
-  pessoa voltar, a transmissão reabre sozinha.
-- **Chat da call:** botão na barra. Conversa com o chat da sala no site e some quando a call
-  acaba.
-- **Soundboard:** em Configurações › Soundboard dá pra ouvir um som só pra você, renomear e cortar
-  o começo e o fim, vendo a forma de onda. Em Configurações › Voz, volume geral da soundboard e
-  "Minha soundboard", o volume dos sons que você toca.
-- **Redução de ruído GTCRN:** quarto nível em Configurações › Voz. Medido com ruído de sala,
-  deixa uns 10 dB a menos de ruído que o RNNoise, com a fala no mesmo volume.
-- **Perfil:** trocar a foto e a senha em Configurações › Perfil.
-- **Admin:** para administradores, Configurações › Admin cria e remove contas, define senha,
-  dá ou tira admin, cria, renomeia, ordena e apaga canais.
-- **Aparência:** tema claro ou escuro, borda de quem fala contínua ou recortada e fundo dos tiles
-  chapado ou em degradê, em Configurações › Aparência.
-- **Imagens no chat** são encolhidas pra 1600 px em JPEG antes de enviar, como no site.
+- **Modificador de voz** (em teste, vem desligado): em Configurações › Experimental, muda o tom
+  da voz que os outros ouvem, mais fino ou mais grosso, e põe robô, rádio, eco e reverb. Seis
+  presets preenchem os controles: Nenhum, Esquilo, Monstro, Robô, Rádio e Caverna. O "Ouvir
+  minha voz" deixa testar sem entrar numa call. Desligado, o microfone fica como antes.
+- **Ouvir minha voz na call:** o interruptor da aba Voz e do modificador também funciona dentro
+  da call e toca no fone o que vai pra sala, já com o modificador. Desliga sozinho ao fechar as
+  configurações ou sair da call.
+- **Aba "Em teste"** na janela de novidades, com o que está em Configurações › Experimental.
+
+### Corrigido
+- Os botões da grade da soundboard ficam todos com a mesma altura.
+
+### Removido
+- **Som de abertura:** não toca mais nada ao abrir o app. Os outros sons ficam.
+- **"Transmitir de novo":** a tela ou janela não fica mais lembrada. No Linux o sistema pergunta
+  a cada transmissão, e no Windows o seletor abre sempre na primeira tela.
+- **Admin:** sai a seção do webhook do "Chamar pessoas", que o servidor não tem mais e abria com
+  erro 404.
 
 ### Interno
-- Dependências novas: `tract-onnx`, que roda os modelos do fundo da câmera e do GTCRN em Rust,
-  sem DLL; `nokhwa`, que captura a câmera; e `realfft`. Com os modelos embutidos, o binário
-  ficou uns 34 MB maior no Linux e 26 MB no Windows.
-- Modelos embutidos com as licenças: MediaPipe Selfie (Apache-2.0) e GTCRN (MIT). As imagens de
-  fundo são do Unsplash, as mesmas do site.
+- Cópia local do `iced_wgpu` que lê do ambiente as opções do DX12. Sem a variável, nada muda.
 
 ### Limites conhecidos
-- A câmera própria ainda não foi testada com uma webcam de verdade, nem no Windows.
-- O GTCRN corta o som acima de 8 kHz e soma uns 30 ms de atraso.
-- A borda recortada é uma aproximação da do site.
-- O ícone da bandeja e as notificações não mudam com o tema claro.
+- Mudar o tom atrasa a voz uns 15 ms.
+- O "Ouvir minha voz" na call chegou no fone uns 120 ms depois, medido num áudio de teste
+  isolado. Num fone de verdade não foi medido.
+- O modificador de voz ainda não foi testado no Windows.
 
 ## Compilar
 
