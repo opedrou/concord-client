@@ -996,12 +996,6 @@ fn experimental_panel<'a>(m: &'a Main, config: &'a Config) -> Element<'a, Msg> {
             "Muda o tom e põe efeitos na voz que os outros ouvem.",
         )
         .push(super::voice_fx::panel(m, config)),
-        option(
-            "Overlay",
-            config.overlay_on,
-            Msg::SetOverlay,
-            "Mostra por cima do jogo quem está na call e a transmissão que você assiste.",
-        ),
     ]
     .spacing(16)
     .into()

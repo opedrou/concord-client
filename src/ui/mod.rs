@@ -458,8 +458,6 @@ pub enum Msg {
     /// Sliders ou preset do modificador. `true` grava na hora; arrastando, grava só ao
     /// soltar (`VolumeDone`).
     VoiceFx(VoiceFx, bool),
-    /// Configurações › Experimental: liga o overlay.
-    SetOverlay(bool),
     /// Aba da janela de novidades: `true` mostra o que está em teste.
     NewsTesting(bool),
     /// Interruptor "Mostrar notificações".
@@ -578,7 +576,6 @@ fn action(msg: &Msg) -> Option<String> {
             "desligou o modificador de voz",
         ),
         Msg::VoiceFx(fx, true) => format!("mudou o modificador de voz pra {fx:?}"),
-        Msg::SetOverlay(b) => on(*b, "ligou o overlay", "desligou o overlay"),
         Msg::NewsTesting(b) => on(*b, "abriu as novidades em teste", "abriu as novidades"),
         Msg::Autostart(b) => on(
             *b,
@@ -1779,11 +1776,6 @@ impl App {
                     self.persist();
                 }
                 self.apply_voice_fx();
-                Task::none()
-            }
-            Msg::SetOverlay(on) => {
-                self.config.overlay_on = on;
-                self.persist();
                 Task::none()
             }
             Msg::NewsTesting(on) => {
@@ -5329,12 +5321,11 @@ mod tests {
     #[test]
     fn experimental_vem_desligado_e_os_interruptores_gravam() {
         let mut a = main_app();
-        assert!(!a.config.voice_fx_on && !a.config.overlay_on);
+        assert!(!a.config.voice_fx_on);
         let antes = saves();
         let _ = a.update(Msg::SetVoiceFx(true));
-        let _ = a.update(Msg::SetOverlay(true));
-        assert!(a.config.voice_fx_on && a.config.overlay_on);
-        assert_eq!(saves(), antes + 2);
+        assert!(a.config.voice_fx_on);
+        assert_eq!(saves(), antes + 1);
         let lida: Config = serde_json::from_str("{}").unwrap();
         assert!(
             !lida.voice_fx_on && !lida.overlay_on,
